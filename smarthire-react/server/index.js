@@ -197,11 +197,90 @@ try {
   }
 } catch (e) {}
 
+function atomicWriteFileSync(filePath, content) {
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, content, 'utf-8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+async function atomicWriteFile(filePath, content) {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  await fs.promises.writeFile(tmpPath, content, 'utf-8');
+  await fs.promises.rename(tmpPath, filePath);
+}
+
+function toIsoTimestamp(val, fallback = null) {
+  if (!val) return fallback;
+  if (typeof val === 'string') return val;
+  if (val instanceof Date) return isNaN(val.getTime()) ? fallback : val.toISOString();
+  if (typeof val === 'object') {
+    if (typeof val.toDate === 'function') {
+      try {
+        const d = val.toDate();
+        return d instanceof Date && !isNaN(d.getTime()) ? d.toISOString() : fallback;
+      } catch (_) {}
+    }
+    const secs = val.seconds ?? val._seconds;
+    if (typeof secs === 'number' && Number.isFinite(secs)) {
+      const nanos = val.nanoseconds ?? val._nanoseconds ?? 0;
+      return new Date(secs * 1000 + Math.floor(nanos / 1e6)).toISOString();
+    }
+  }
+  return fallback;
+}
+
+function sanitizeDocumentMap(docs) {
+  if (!docs || typeof docs !== 'object') return docs;
+  const cleaned = {};
+  for (const [k, v] of Object.entries(docs)) {
+    if (v && typeof v === 'object') {
+      const { resumeText: _rt, fileData: _fd, ...rest } = v;
+      cleaned[k] = rest;
+    } else {
+      cleaned[k] = v;
+    }
+  }
+  return cleaned;
+}
+
+function sanitizeCandidateTimestampsAndDocs(c) {
+  if (!c || typeof c !== 'object') return c;
+  let changed = false;
+  for (const field of ['createdAt', 'updatedAt', 'receivedAt', 'appliedDate']) {
+    if (c[field] && typeof c[field] === 'object') {
+      const iso = toIsoTimestamp(c[field]);
+      if (iso) {
+        c[field] = iso;
+        changed = true;
+      }
+    }
+  }
+  if (c.documents && typeof c.documents === 'object') {
+    for (const v of Object.values(c.documents)) {
+      if (v && typeof v === 'object' && ('resumeText' in v || 'fileData' in v)) {
+        delete v.resumeText;
+        delete v.fileData;
+        changed = true;
+      }
+    }
+  }
+  if (c.legalDocs && typeof c.legalDocs === 'object') {
+    for (const v of Object.values(c.legalDocs)) {
+      if (v && typeof v === 'object' && ('resumeText' in v || 'fileData' in v)) {
+        delete v.resumeText;
+        delete v.fileData;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 function extractNameFromResumeText(text, fallback) {
   if (!text) return fallback;
   
   // Clean indicators and common placeholders to avoid misidentifying them as a name
-  const blacklistRegex = /\b(resume|cv|scrum|master|project|manager|developer|engineer|designer|analyst|administrator|consultant|specialist|lead|architect|candidate|applicant|profile|page|curriculum|vitae|gmail|phone|coppell|dallas|email|yahoo|outlook|hotmail)\b/i;
+  const blacklistRegex = /\b(resume|cv|scrum|master|project|manager|developer|engineer|designer|analyst|administrator|consultant|specialist|lead|architect|candidate|applicant|profile|page|curriculum|vitae|gmail|phone|coppell|dallas|email|yahoo|outlook|hotmail|professional|summary|objective|overview|experience|skills|education|certifications|highlights|qualifications|achievements|references|career|work|history|contact|details|personal|information|executive|technical|about)\b/i;
   
   const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 0);
   for (const line of lines.slice(0, 5)) {
@@ -430,7 +509,7 @@ async function saveCandidateToFirestore(cand) {
   if (!firestoreDb || !cand) return;
   const canId = String(cand.id || cand.candidate_id || cand.canId || Date.now());
   try {
-    const payload = {
+    const cleanPayload = JSON.parse(JSON.stringify({
       id: canId,
       canId: canId,
       name: cand.name || 'Candidate',
@@ -451,15 +530,15 @@ async function saveCandidateToFirestore(cand) {
       resumeUrl: cand.resumeUrl || (cand.file?.local_path ? cand.file.local_path : ''),
       attachmentName: cand.attachmentName || cand.file?.original_name || '',
       file: cand.file || null,
-      documents: cand.documents || {},
+      documents: sanitizeDocumentMap(cand.documents || {}),
       visaStatus: cand.visaStatus || 'US Citizen',
       targetReqId: cand.targetReqId || null,
       matchedJobTitle: cand.targetReqId ? (cand.matchedJobTitle || 'Open Requisition') : 'General Talent Pool',
       matchScore: cand.matchScore || null,
       updatedAt: new Date().toISOString(),
-      createdAt: cand.createdAt || new Date().toISOString()
-    };
-    await setDoc(doc(firestoreDb, 'atsCandidates', canId), payload, { merge: true });
+      createdAt: toIsoTimestamp(cand.createdAt, new Date().toISOString())
+    }));
+    await setDoc(doc(firestoreDb, 'atsCandidates', canId), cleanPayload, { merge: true });
   } catch (err) {
     console.warn(`[Firestore] Sync skipped for candidate ${canId}:`, err.message);
   }
@@ -516,18 +595,34 @@ async function syncCandidatesFromFirestore() {
     const firestoreCands = [];
     snapCandidates.forEach(docSnap => {
       if (docSnap.exists()) {
-        firestoreCands.push({ id: docSnap.id, ...docSnap.data() });
+        const raw = docSnap.data();
+        const normalizedDoc = {
+          id: docSnap.id,
+          ...raw,
+          createdAt: toIsoTimestamp(raw.createdAt, raw.updatedAt ? toIsoTimestamp(raw.updatedAt) : undefined),
+          updatedAt: toIsoTimestamp(raw.updatedAt),
+          receivedAt: toIsoTimestamp(raw.receivedAt),
+          documents: sanitizeDocumentMap(raw.documents),
+          legalDocs: sanitizeDocumentMap(raw.legalDocs)
+        };
+        firestoreCands.push(normalizedDoc);
       }
     });
 
-    // Build email map for fast matching
-    const existingEmailMap = new Map();
-    candidatesStore.forEach((c, idx) => {
-      const em = String(c?.email || '').trim().toLowerCase();
-      if (em) existingEmailMap.set(em, idx);
-      const cid = String(c?.id || c?.candidate_id || '').trim().toLowerCase();
-      if (cid) existingEmailMap.set(cid, idx);
+    let hasDiskChanges = false;
+
+    // Build lookup map pointing directly to candidate objects (safe against unshift/push)
+    const existingObjMap = new Map();
+    candidatesStore.forEach(c => {
+      if (!c) return;
+      if (sanitizeCandidateTimestampsAndDocs(c)) hasDiskChanges = true;
+      const em = String(c.email || '').trim().toLowerCase();
+      if (em && !existingObjMap.has(em)) existingObjMap.set(em, c);
+      const cid = String(c.id || c.candidate_id || '').trim().toLowerCase();
+      if (cid && !existingObjMap.has(cid)) existingObjMap.set(cid, c);
     });
+
+    const newAdditions = [];
 
     // Process atsApplications FIRST with high priority
     for (const appCand of firestoreApps) {
@@ -535,23 +630,30 @@ async function syncCandidatesFromFirestore() {
       const cleanEm = String(appCand.email || '').trim().toLowerCase();
       const cleanId = String(appCand.id || appCand.candidate_id || '').trim().toLowerCase();
 
-      const matchIdx = (cleanEm && existingEmailMap.has(cleanEm))
-        ? existingEmailMap.get(cleanEm)
-        : (cleanId && existingEmailMap.has(cleanId) ? existingEmailMap.get(cleanId) : -1);
+      const existing = (cleanEm && existingObjMap.get(cleanEm))
+        || (cleanId && existingObjMap.get(cleanId))
+        || null;
 
-      if (matchIdx !== -1) {
-        candidatesStore[matchIdx] = {
-          ...candidatesStore[matchIdx],
-          ...appCand,
+      if (existing) {
+        const prevCat = existing.sourceCategory;
+        const prevSrc = existing.source;
+        const prevReq = existing.targetReqId;
+        Object.assign(existing, appCand, {
           source: 'Job Site',
           sourceCategory: 'careers_portal',
           appliedFrom: 'Job Site Application'
-        };
+        });
+        sanitizeCandidateTimestampsAndDocs(existing);
+        if (prevCat !== 'careers_portal' || prevSrc !== 'Job Site' || prevReq !== existing.targetReqId) {
+          hasDiskChanges = true;
+        }
       } else {
-        candidatesStore.unshift(appCand);
+        sanitizeCandidateTimestampsAndDocs(appCand);
+        newAdditions.push(appCand);
+        if (cleanEm) existingObjMap.set(cleanEm, appCand);
+        if (cleanId) existingObjMap.set(cleanId, appCand);
         syncedCount++;
-        if (cleanEm) existingEmailMap.set(cleanEm, 0);
-        if (cleanId) existingEmailMap.set(cleanId, 0);
+        hasDiskChanges = true;
       }
     }
 
@@ -561,23 +663,37 @@ async function syncCandidatesFromFirestore() {
       const cleanEm = String(cand.email || '').trim().toLowerCase();
       const cleanId = String(cand.id || cand.candidate_id || '').trim().toLowerCase();
 
-      const matchIdx = (cleanEm && existingEmailMap.has(cleanEm))
-        ? existingEmailMap.get(cleanEm)
-        : (cleanId && existingEmailMap.has(cleanId) ? existingEmailMap.get(cleanId) : -1);
+      const existing = (cleanEm && existingObjMap.get(cleanEm))
+        || (cleanId && existingObjMap.get(cleanId))
+        || null;
 
-      if (matchIdx !== -1) {
-        const existing = candidatesStore[matchIdx];
-        candidatesStore[matchIdx] = {
-          ...existing,
-          ...cand,
-          sourceCategory: existing.sourceCategory === 'careers_portal' ? 'careers_portal' : (cand.sourceCategory || existing.sourceCategory),
-          source: existing.sourceCategory === 'careers_portal' ? 'Job Site' : (cand.source || existing.source),
-          appliedFrom: existing.sourceCategory === 'careers_portal' ? 'Job Site Application' : (cand.appliedFrom || existing.appliedFrom)
-        };
+      if (existing) {
+        const preservedCat = existing.sourceCategory === 'careers_portal' ? 'careers_portal' : (cand.sourceCategory || existing.sourceCategory);
+        const preservedSrc = existing.sourceCategory === 'careers_portal' ? 'Job Site' : (cand.source || existing.source);
+        const preservedApplied = existing.sourceCategory === 'careers_portal' ? 'Job Site Application' : (cand.appliedFrom || existing.appliedFrom);
+        const existingUpd = toIsoTimestamp(existing.updatedAt, '');
+        const candUpd = toIsoTimestamp(cand.updatedAt, '');
+        if (!existingUpd || (candUpd && candUpd > existingUpd)) {
+          Object.assign(existing, cand, {
+            sourceCategory: preservedCat,
+            source: preservedSrc,
+            appliedFrom: preservedApplied
+          });
+          sanitizeCandidateTimestampsAndDocs(existing);
+          hasDiskChanges = true;
+        }
       } else {
-        candidatesStore.unshift(cand);
+        sanitizeCandidateTimestampsAndDocs(cand);
+        newAdditions.push(cand);
+        if (cleanEm) existingObjMap.set(cleanEm, cand);
+        if (cleanId) existingObjMap.set(cleanId, cand);
         syncedCount++;
+        hasDiskChanges = true;
       }
+    }
+
+    if (newAdditions.length > 0) {
+      candidatesStore.unshift(...newAdditions);
     }
 
     // Sanitize scraped/harvested email candidates: ensure they do NOT masquerade as Job Site applications
@@ -587,24 +703,29 @@ async function syncCandidatesFromFirestore() {
       const isEmailScraped = String(c.id || '').startsWith('cand-email') || String(c.candidate_id || '').startsWith('cand-email');
       const em = String(c.email || '').toLowerCase().trim();
       if (isEmailScraped && !appEmailSet.has(em)) {
-        delete c.appliedFrom;
+        if (c.appliedFrom) { delete c.appliedFrom; hasDiskChanges = true; }
         if (c.sourceCategory === 'careers_portal' || !c.sourceCategory) {
           c.sourceCategory = (c.folder === 'SPAM' || c.isSpamRecovery) ? 'email_spam' : 'email_inbox';
+          hasDiskChanges = true;
         }
         if (c.source === 'Job Site' || !c.source) {
           c.source = (c.folder === 'SPAM' || c.isSpamRecovery) ? 'Yahoo Spam Folder' : 'Yahoo Inbox';
+          hasDiskChanges = true;
         }
       } else if (!appEmailSet.has(em)) {
         if (c.sourceCategory === 'email_spam' || c.sourceCategory === 'email_inbox') {
-          delete c.appliedFrom;
-          if (c.source === 'Job Site') c.source = c.sourceCategory === 'email_spam' ? 'Yahoo Spam Folder' : 'Yahoo Inbox';
+          if (c.appliedFrom) { delete c.appliedFrom; hasDiskChanges = true; }
+          if (c.source === 'Job Site') {
+            c.source = c.sourceCategory === 'email_spam' ? 'Yahoo Spam Folder' : 'Yahoo Inbox';
+            hasDiskChanges = true;
+          }
         }
       }
     });
 
-    if (syncedCount > 0 || firestoreApps.length > 0) {
+    if (hasDiskChanges) {
       candidatesStore = normalizeAndDeduplicateCandidates(candidatesStore);
-      console.log(`[Firestore Sync] Successfully synced ${syncedCount} candidate(s) from Firebase into candidatesStore (Total: ${candidatesStore.length})`);
+      console.log(`[Firestore Sync] Synced ${syncedCount} new candidate(s) into candidatesStore (Total: ${candidatesStore.length})`);
       saveCandidatesToDisk();
     }
   } catch (err) {
@@ -1134,8 +1255,9 @@ async function saveCandidatesToDisk() {
   }
   isSavingCandidates = true;
   try {
+    candidatesStore.forEach(c => sanitizeCandidateTimestampsAndDocs(c));
     const jsonStr = JSON.stringify(candidatesStore);
-    await fs.promises.writeFile(candidatesDbPath, jsonStr, 'utf-8');
+    await atomicWriteFile(candidatesDbPath, jsonStr);
   } catch (err) {
     console.error('⚠️  Failed to save candidates:', err.message);
   } finally {
@@ -1207,16 +1329,16 @@ async function migrateCandidateAuthenticDocuments() {
           cand.documents.resume = {
             title: cand.file?.original_name || cleanFn,
             fileName: cand.file?.original_name || cleanFn,
-            uploadedOn: cand.createdAt || new Date().toISOString(),
+            uploadedOn: toIsoTimestamp(cand.createdAt, new Date().toISOString()),
             status: 'Uploaded',
             size: `${Math.round(stats.size / 1024)} KB`,
             fileType: ext === '.pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            storageUrl,
-            resumeText: cand.resumeText || ''
+            storageUrl
           };
-          cand.legalDocs.resume = cand.documents.resume;
+          cand.legalDocs.resume = { ...cand.documents.resume };
           touched = true;
         }
+        if (sanitizeCandidateTimestampsAndDocs(cand)) touched = true;
       }
     }
 
@@ -1267,7 +1389,7 @@ async function migrateCandidateAuthenticDocuments() {
 
   if (updatedCount > 0) {
     console.log(`✅ Migrated authentic document profiles & parsed text for ${updatedCount} candidate(s)!`);
-    fs.writeFileSync(candidatesDbPath, JSON.stringify(candidatesStore, null, 2), 'utf-8');
+    await saveCandidatesToDisk();
   }
 }
 
@@ -1613,7 +1735,7 @@ function invalidateJobsCache() {
 async function saveJobsToDisk() {
   invalidateJobsCache();
   try {
-    fs.writeFileSync(jobsDbPath, JSON.stringify(jobsStore, null, 2), 'utf-8');
+    atomicWriteFileSync(jobsDbPath, JSON.stringify(jobsStore, null, 2));
     if (isMongoConnected) {
       await JobsDoc.findOneAndUpdate({}, { list: jobsStore }, { upsert: true });
       console.log('💾 Saved jobs to MongoDB Atlas.');
@@ -1948,7 +2070,7 @@ async function saveScreeningToDisk() {
   isSavingScreening = true;
   try {
     const jsonStr = JSON.stringify(screeningStore);
-    await fs.promises.writeFile(screeningDbPath, jsonStr, 'utf-8');
+    await atomicWriteFile(screeningDbPath, jsonStr);
     if (typeof isMongoConnected !== 'undefined' && isMongoConnected) {
       await ScreeningDoc.findOneAndUpdate({}, { list: screeningStore }, { upsert: true });
       console.log('💾 Saved screening sessions to MongoDB Atlas.');
@@ -1975,7 +2097,7 @@ async function saveMessagesToDisk() {
   isSavingMessages = true;
   try {
     const jsonStr = JSON.stringify(messagesStore);
-    await fs.promises.writeFile(MESSAGES_FILE, jsonStr, 'utf-8');
+    await atomicWriteFile(MESSAGES_FILE, jsonStr);
   } catch (err) {
     console.error('Failed to save messages:', err.message);
   } finally {
@@ -3258,6 +3380,17 @@ app.get('/api/candidates', authenticateToken, async (req, res) => {
 
   const deduped = deduplicateCandidatesArray(filtered);
 
+  // Always sort newest candidates first before pagination/limit
+  deduped.sort((a, b) => {
+    const getT = (cand) => {
+      const d = toIsoTimestamp(cand.receivedAt || cand.receivedDate || cand.createdAt || cand.created_at || cand.updatedAt || cand.updated_at || cand.date);
+      if (!d) return 0;
+      const t = new Date(d).getTime();
+      return isNaN(t) ? 0 : t;
+    };
+    return getT(b) - getT(a);
+  });
+
   // Payload optimization: Strip heavy full resumeText unless explicitly requested (includeResume=true or full=true)
   const includeResume = req.query.includeResume === 'true' || req.query.full === 'true';
   const isSummary = req.query.summary === 'true' || !includeResume;
@@ -3270,9 +3403,15 @@ app.get('/api/candidates', authenticateToken, async (req, res) => {
 
   if (isSummary) {
     finalCandidates = finalCandidates.map(c => {
-      const { resumeText, resumeData, ...rest } = c;
+      const { resumeText, resumeData, documents, legalDocs, ...rest } = c;
+      const cleanDocs = sanitizeDocumentMap(documents);
+      const cleanLegal = sanitizeDocumentMap(legalDocs);
       return {
         ...rest,
+        createdAt: toIsoTimestamp(c.createdAt, c.createdAt),
+        updatedAt: toIsoTimestamp(c.updatedAt, c.updatedAt),
+        documents: cleanDocs,
+        legalDocs: cleanLegal,
         hasFullResume: Boolean(resumeText && resumeText.length > 0),
         resumeSnippet: (resumeText || '').slice(0, 300)
       };
@@ -7842,10 +7981,11 @@ app.post('/api/parse-resume', upload.single('resume'), async (req, res) => {
     }
     const text = await parseResumeText(req.file.path, req.file.originalname, req.file.mimetype);
 
-    // Extract candidate details via regexes & helper (strip common PDF/DOCX glued labels like .comLinkedIn)
+    // Extract candidate details via regexes & helper (strip common PDF/DOCX glued labels & glued phone prefixes)
     const rawEmailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,20}/);
     const cleanedEmail = rawEmailMatch
       ? rawEmailMatch[0]
+          .replace(/^[a-zA-Z]{0,12}?\+?\d{3}[\s.-]?\d{3}[\s.-]?\d{4}/i, '')
           .replace(/\.(com|net|org|edu|gov|io|co|us|in|ai|dev|tech|info)(?:linkedin|github|portfolio|phone|mobile|cell|email|resume|cv|http|www).*$/i, '.$1')
           .trim()
       : null;
@@ -14348,7 +14488,7 @@ app.get('/api/recruiter/email-streams', (req, res) => {
   const isAll = req.query.all === 'true' || req.query.fullPool === 'true';
 
   const activeCount = dedupedScopedCandidates.filter(c => c.status !== 'Archived' && c.status !== 'Rejected' && c.status !== 'Closed').length;
-  const inboxCount = dedupedScopedCandidates.filter(c => c.sourceCategory === 'email_inbox' || (!c.isSpamRecovery && !c.sourceCategory?.includes('spam') && !c.sourceCategory?.includes('monster') && !c.sourceCategory?.includes('dice') && !c.sourceCategory?.includes('vendor'))).length;
+  const inboxCount = dedupedScopedCandidates.filter(c => c.sourceCategory === 'email_inbox').length;
   const spamCount = dedupedScopedCandidates.filter(c => c.sourceCategory === 'email_spam' || c.isSpamRecovery || c.folder === 'SPAM').length;
   const extensionCount = dedupedScopedCandidates.filter(c => c.sourceCategory === 'monster_plus' || c.sourceCategory === 'dice' || (c.source || '').toLowerCase().includes('monster') || (c.source || '').toLowerCase().includes('dice') || (c.source || '').toLowerCase().includes('extension')).length;
   const vendorBenchCount = dedupedScopedCandidates.filter(c => c.sourceCategory === 'vendor_bench' || (c.source || '').toLowerCase().includes('vendor') || (c.source || '').toLowerCase().includes('bench')).length;
@@ -15038,7 +15178,7 @@ loadVendorHotlists();
 
 function saveVendorHotlists() {
   try {
-    fs.writeFileSync(VENDOR_HOTLISTS_FILE, JSON.stringify(vendorHotlistsStore, null, 2));
+    atomicWriteFileSync(VENDOR_HOTLISTS_FILE, JSON.stringify(vendorHotlistsStore, null, 2));
   } catch(e) {
     console.warn('⚠️ Could not save vendor_hotlists.json:', e.message);
   }
@@ -15046,6 +15186,86 @@ function saveVendorHotlists() {
 
 // In-memory cache for vendor hotlist match scores (24h TTL)
 const vendorMatchCache = new Map();
+let isWarmingVendorHotlists = false;
+
+function computeVendorItemMatch(item, activeJobs) {
+  let bestJob = null;
+  let bestMatch = { matchScore: 0, matchingSkills: [] };
+
+  const cleanRole = item.role || '';
+  const cleanSkills = Array.isArray(item.skills) ? item.skills : (item.skills ? String(item.skills).split(',').map(s => s.trim()) : []);
+  const cleanExp = item.experience || '7+ Years';
+
+  for (const j of activeJobs) {
+    const scoreObj = evaluateCandidateJobMatch({
+      role: cleanRole,
+      skills: cleanSkills,
+      experience: cleanExp,
+      location: item.location || 'Remote / US'
+    }, j);
+    if (scoreObj && scoreObj.matchScore > bestMatch.matchScore) {
+      bestMatch = scoreObj;
+      bestJob = j;
+    }
+  }
+
+  const hasMatch = bestJob && bestMatch.matchScore >= 50 && bestMatch.isDomainMatch;
+  const finalScore = bestJob && bestMatch.matchScore > 0 ? bestMatch.matchScore : Math.min(65, 40 + cleanSkills.length * 3);
+
+  return {
+    matchScore: finalScore,
+    targetReqId: hasMatch ? String(bestJob.id || '').replace(/^J-/, '') : null,
+    matchedJobTitle: hasMatch ? bestJob.title : 'General Talent Pool',
+    matchedJobClient: hasMatch ? (bestJob.client || 'Enterprise Client') : 'Talent Pool',
+    matchingSkills: bestMatch.matchingSkills || [],
+    missingSkills: bestMatch.missingSkills || [],
+    isDomainMatch: bestMatch.isDomainMatch || false,
+    titleMatchStatus: bestMatch.titleMatchStatus || 'match',
+    stateMatchStatus: bestMatch.stateMatchStatus || 'remote_ok',
+    expMatchStatus: bestMatch.expMatchStatus || 'meets'
+  };
+}
+
+// Non-blocking chunked background warmer so HTTP GET /api/recruiter/vendor-hotlists never stalls the event loop
+function warmVendorHotlistsMatchCache() {
+  if (isWarmingVendorHotlists) return;
+  if (!Array.isArray(vendorHotlistsStore) || vendorHotlistsStore.length === 0) return;
+  const activeJobs = (jobsStore || []).filter(isJobActiveAndOpen);
+  if (activeJobs.length === 0) return;
+
+  isWarmingVendorHotlists = true;
+  let idx = 0;
+  let persistedAny = false;
+
+  const processChunk = () => {
+    const end = Math.min(idx + 8, vendorHotlistsStore.length);
+    for (; idx < end; idx++) {
+      const item = vendorHotlistsStore[idx];
+      if (!item) continue;
+      if (item.matchScore && item.targetReqId && item.matchedJobTitle) continue;
+      const cacheKey = String(item.id || `${item.candidateName}-${item.vendorCompany}`);
+      const cached = vendorMatchCache.get(cacheKey);
+      if (cached && (Date.now() - cached.timestamp < 86400000)) continue;
+
+      const matchData = computeVendorItemMatch(item, activeJobs);
+      vendorMatchCache.set(cacheKey, { data: matchData, timestamp: Date.now() });
+      Object.assign(item, matchData);
+      persistedAny = true;
+    }
+
+    if (idx < vendorHotlistsStore.length) {
+      setTimeout(processChunk, 35);
+    } else {
+      isWarmingVendorHotlists = false;
+      if (persistedAny) {
+        saveVendorHotlists();
+      }
+      console.log(`✅ [Vendor Hotlists] Background match cache warmed for ${vendorHotlistsStore.length} bench consultant(s).`);
+    }
+  };
+
+  setTimeout(processChunk, 1500);
+}
 
 // GET /api/recruiter/vendor-hotlists - list vendor hotlists with role-based privacy scoping
 app.get('/api/recruiter/vendor-hotlists', (req, res) => {
@@ -15111,11 +15331,8 @@ app.get('/api/recruiter/vendor-hotlists', (req, res) => {
 
   const uniqueVendors = [...new Set(list.map(i => i.vendorCompany || i.vendorName || i.vendorEmail).filter(Boolean))];
 
-  // Dynamic Requisition Matching across Active Client Openings for Vendor Hotlists
-  const activeJobs = (jobsStore || []).filter(isJobActiveAndOpen);
-
+  let hasUncached = false;
   const enrichedList = list.map(item => {
-    // If item already has a verified AI match with targetReqId and matchScore, retain it
     if (item.matchScore && item.targetReqId && item.matchedJobTitle) {
       return item;
     }
@@ -15126,49 +15343,26 @@ app.get('/api/recruiter/vendor-hotlists', (req, res) => {
       return { ...item, ...cached.data };
     }
 
-    let bestJob = null;
-    let bestMatch = { matchScore: 0, matchingSkills: [] };
-
-    const cleanRole = item.role || '';
+    hasUncached = true;
     const cleanSkills = Array.isArray(item.skills) ? item.skills : (item.skills ? String(item.skills).split(',').map(s => s.trim()) : []);
-    const cleanExp = item.experience || '7+ Years';
-
-    for (const j of activeJobs) {
-      const scoreObj = evaluateCandidateJobMatch({
-        role: cleanRole,
-        skills: cleanSkills,
-        experience: cleanExp,
-        location: item.location || 'Remote / US'
-      }, j);
-      if (scoreObj && scoreObj.matchScore > bestMatch.matchScore) {
-        bestMatch = scoreObj;
-        bestJob = j;
-      }
-    }
-
-    const hasMatch = bestJob && bestMatch.matchScore >= 50 && bestMatch.isDomainMatch;
-    const finalScore = bestJob && bestMatch.matchScore > 0 ? bestMatch.matchScore : Math.min(65, 40 + cleanSkills.length * 3);
-
-    const matchData = {
-      matchScore: finalScore,
-      targetReqId: hasMatch ? String(bestJob.id || '').replace(/^J-/, '') : null,
-      matchedJobTitle: hasMatch ? bestJob.title : 'General Talent Pool',
-      matchedJobClient: hasMatch ? (bestJob.client || 'Enterprise Client') : 'Talent Pool',
-      matchingSkills: bestMatch.matchingSkills || [],
-      missingSkills: bestMatch.missingSkills || [],
-      isDomainMatch: bestMatch.isDomainMatch || false,
-      titleMatchStatus: bestMatch.titleMatchStatus || 'match',
-      stateMatchStatus: bestMatch.stateMatchStatus || 'remote_ok',
-      expMatchStatus: bestMatch.expMatchStatus || 'meets'
-    };
-
-    vendorMatchCache.set(cacheKey, { data: matchData, timestamp: Date.now() });
-
     return {
       ...item,
-      ...matchData
+      matchScore: item.matchScore || Math.min(65, 45 + cleanSkills.length * 3),
+      targetReqId: item.targetReqId || null,
+      matchedJobTitle: item.matchedJobTitle || 'General Talent Pool',
+      matchedJobClient: item.matchedJobClient || 'Talent Pool',
+      matchingSkills: item.matchingSkills || cleanSkills.slice(0, 3),
+      missingSkills: item.missingSkills || [],
+      isDomainMatch: item.isDomainMatch || false,
+      titleMatchStatus: item.titleMatchStatus || 'match',
+      stateMatchStatus: item.stateMatchStatus || 'remote_ok',
+      expMatchStatus: item.expMatchStatus || 'meets'
     };
   });
+
+  if (hasUncached) {
+    warmVendorHotlistsMatchCache();
+  }
 
   res.json({
     success: true,
@@ -15637,6 +15831,26 @@ app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
         failedCount++;
         itemError = sendErr.message;
         errors.push({ email: toEmail, error: sendErr.message });
+
+        const isFatalAuth = /535|EAUTH|Invalid login|AUTH005|Too many bad auth/i.test(sendErr.message || '');
+        if (isFatalAuth) {
+          console.error(`[BatchSendJD] Aborting batch immediately due to SMTP auth failure for ${fromEmail}.`);
+          if (isStreaming) {
+            res.write(JSON.stringify({
+              type: 'progress',
+              current: i + 1,
+              total: recipients.length,
+              sentCount,
+              failedCount,
+              activeEmail: toEmail,
+              activeName: toName,
+              activeCompany: toCompany,
+              lastStatus: 'failed',
+              lastError: itemError
+            }) + '\n');
+          }
+          break;
+        }
       }
 
       if (isStreaming) {
@@ -17683,7 +17897,7 @@ try {
 } catch(e) { notificationsStore = []; }
 
 function saveNotifications() {
-  try { fs.writeFileSync(notificationsPath, JSON.stringify(notificationsStore, null, 2)); } catch(e) {}
+  try { atomicWriteFileSync(notificationsPath, JSON.stringify(notificationsStore, null, 2)); } catch(e) {}
 }
 
 // Ensure initial candidate scraping notifications exist based on recent candidates
@@ -18584,6 +18798,7 @@ async function startServer() {
     console.log(`📋 Candidates List: http://127.0.0.1:${PORT}/api/candidates`);
     console.log(`⚡ Ingestion Trigger: http://127.0.0.1:${PORT}/api/jobs/ingestion/trigger`);
     console.log(`📋 Ingestion Status: http://127.0.0.1:${PORT}/api/jobs/ingestion/status\n`);
+    warmVendorHotlistsMatchCache();
   });
 }
 

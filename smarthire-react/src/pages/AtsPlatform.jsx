@@ -524,13 +524,13 @@ export default function AtsPlatform() {
 
   const fetchCandidates = useCallback(async () => {
     try {
-      // 1. Parallel fetch with 4.5s timeout on backend to prevent freeze during spin-up
+      // 1. Parallel fetch with 10s timeout on backend
       const controller = new AbortController()
-      const timeoutId = setTimeout(() => controller.abort(), 4500)
+      const timeoutId = setTimeout(() => controller.abort(), 10000)
 
       const [firestoreRes, apiRes] = await Promise.allSettled([
         getAllCandidates(),
-        fetch(`${API_BASE}/api/candidates`, {
+        fetch(`${API_BASE}/api/candidates?summary=true&all=true`, {
           headers: { 'Authorization': `Bearer ${localStorage.getItem('smarthire_token') || ''}` },
           signal: controller.signal
         }).then(res => res.ok ? res.json() : null).catch(() => null)
