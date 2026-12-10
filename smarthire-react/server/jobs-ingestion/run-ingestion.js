@@ -486,10 +486,19 @@ export async function runInfoOriginIngestion() {
     let newCount = 0;
     scrapeResult.jobs.forEach(job => {
       const key = `job_${job.source}_${job.reqId || job.id}`;
-      if (!uniqueMap.has(key)) {
+      const existing = uniqueMap.get(key);
+      if (!existing) {
         newCount++;
+        uniqueMap.set(key, { ...job, last_seen_at: new Date().toISOString() });
+      } else {
+        uniqueMap.set(key, {
+          ...job,
+          postDate: existing.postDate || job.postDate,
+          post_date: existing.post_date || job.post_date,
+          ingested_at: existing.ingested_at || job.ingested_at,
+          last_seen_at: new Date().toISOString()
+        });
       }
-      uniqueMap.set(key, job);
     });
 
     const updatedJobs = Array.from(uniqueMap.values()).sort((a, b) => {

@@ -620,20 +620,66 @@ export default function PublicCareers() {
     return 'Contract'
   }
 
+  const parseLooseJobDate = (val) => {
+    if (!val) return null
+    const s = String(val).trim()
+    if (!s) return null
+    const mMon = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[-/\s](\d{2,4})$/)
+    if (mMon) {
+      const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
+      const mIdx = months.indexOf(mMon[2].toLowerCase())
+      if (mIdx !== -1) {
+        let yr = parseInt(mMon[3], 10)
+        if (yr < 100) yr += 2000
+        const d = new Date(yr, mIdx, parseInt(mMon[1], 10))
+        return isNaN(d.getTime()) ? null : d
+      }
+    }
+    const mSlash = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/)
+    if (mSlash) {
+      let yr = parseInt(mSlash[3], 10)
+      if (yr < 100) yr += 2000
+      const d = new Date(yr, parseInt(mSlash[1], 10) - 1, parseInt(mSlash[2], 10))
+      return isNaN(d.getTime()) ? null : d
+    }
+    const d = new Date(s)
+    return isNaN(d.getTime()) ? null : d
+  }
+
+  const getJobPostedTimestamp = (job) => {
+    if (!job) return 0
+    const fields = [job.post_date, job.postDate, job.postedDate, job.creationDate, job.createdAt, job.ingested_at]
+    for (const val of fields) {
+      const d = parseLooseJobDate(val)
+      if (d) return d.getTime()
+    }
+    return 0
+  }
+
   const isJobExpired = (job) => {
     if (!job) return true
-    const s = (job.status || '').toLowerCase()
-    if (s === 'closed' || s === 'expired' || s === 'inactive') return true
+    const s = String(job.status || '').toLowerCase().trim()
+    if (['closed', 'expired', 'inactive', 'filled', 'cancelled', 'bank', 'banked', 'hold', 'on hold'].includes(s)) return true
 
-    const dl = job.deadline || job.submissionDeadline
-    if (dl) {
-      const deadlineDate = new Date(dl)
-      if (!isNaN(deadlineDate.getTime())) {
-        const today = new Date()
-        today.setHours(0, 0, 0, 0)
-        deadlineDate.setHours(0, 0, 0, 0)
-        if (today > deadlineDate) return true
-      }
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+
+    let dlDate = parseLooseJobDate(job.deadline || job.submissionDeadline)
+    if (!dlDate) {
+      const desc = `${job.rawDescription || ''}\n${job.description || ''}`
+      const m = desc.match(/(?:submission\s*deadline|deadline|due\s*date|due\s*by|due\s*to\s*[a-z]+|closes?)\s*[:\-]?\s*(?:due\s*to\s*[a-z]+\s*)?(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}-[A-Za-z]{3}-\d{2,4})/i)
+      if (m && m[1]) dlDate = parseLooseJobDate(m[1])
+    }
+
+    if (dlDate) {
+      dlDate.setHours(0, 0, 0, 0)
+      if (today > dlDate) return true
+      return false
+    }
+
+    const activeRef = parseLooseJobDate(job.last_seen_at) || new Date(getJobPostedTimestamp(job))
+    if (activeRef && !isNaN(activeRef.getTime()) && activeRef.getTime() > 0) {
+      if (today.getTime() - activeRef.getTime() > 14 * 24 * 60 * 60 * 1000) return true
     }
     return false
   }
@@ -721,11 +767,12 @@ export default function PublicCareers() {
     try {
       const firestoreJobs = await getAtsJobs()
       if (firestoreJobs && firestoreJobs.length > 0) {
-        setJobs(firestoreJobs)
+        const openFirestoreJobs = firestoreJobs.filter(j => !isJobExpired(j))
+        setJobs(openFirestoreJobs)
         if (targetJobId) {
           const cleanTarget = normalizeJobId(targetJobId)
           const targetRaw = String(targetJobId).trim()
-          const match = firestoreJobs.find(j => {
+          const match = openFirestoreJobs.find(j => {
             if (!j) return false
             const jRaw = String(j.id || '').trim()
             if (jRaw === targetRaw) return true
@@ -1033,6 +1080,13 @@ export default function PublicCareers() {
       if (selectedLocation === 'Onsite') return qMatch && ((j.location || '').toLowerCase().includes('onsite') || (j.location || '').toLowerCase().includes('on-site'))
       
       return qMatch
+    }).sort((a, b) => {
+      const tA = getJobPostedTimestamp(a)
+      const tB = getJobPostedTimestamp(b)
+      if (tB !== tA) return tB - tA
+      const aNum = parseInt(String(a.reqId || a.id || '').replace(/\D/g, ''), 10) || 0
+      const bNum = parseInt(String(b.reqId || b.id || '').replace(/\D/g, ''), 10) || 0
+      return bNum - aNum
     })
   }, [jobs, searchQuery, selectedLocation, selectedCountry, selectedCategory, deadlineFilter])
 

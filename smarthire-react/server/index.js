@@ -1657,8 +1657,15 @@ async function loadJobsFromDisk() {
         }
       });
       jobsStore = Array.from(map.values());
+      let expiredOnLoad = false;
+      jobsStore.forEach(j => {
+        if (j && j.status !== 'Closed' && j.status !== 'Expired' && isJobExpired(j)) {
+          j.status = 'Closed';
+          expiredOnLoad = true;
+        }
+      });
       console.log(`📂 Loaded ${jobsStore.length} job(s) from disk.`);
-      if (isMongoConnected) saveJobsToDisk();
+      if (isMongoConnected || expiredOnLoad) saveJobsToDisk();
     } else {
       jobsStore = [
         {
@@ -5909,21 +5916,85 @@ export async function scrapeAndImportLatestJobs() {
 
 // ─── Jobs Routes ─────────────────────────────────────────────────────────────
 
+function parseLooseJobDate(val) {
+  if (!val) return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  // Handle DD-Mon-YYYY (e.g. "24-Aug-2026")
+  const mMon = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[-/\s](\d{2,4})$/);
+  if (mMon) {
+    const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+    const mIdx = months.indexOf(mMon[2].toLowerCase());
+    if (mIdx !== -1) {
+      let yr = parseInt(mMon[3], 10);
+      if (yr < 100) yr += 2000;
+      const d = new Date(yr, mIdx, parseInt(mMon[1], 10));
+      return isNaN(d.getTime()) ? null : d;
+    }
+  }
+  // Handle MM/DD/YYYY or M/D/YY
+  const mSlash = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
+  if (mSlash) {
+    let yr = parseInt(mSlash[3], 10);
+    if (yr < 100) yr += 2000;
+    const d = new Date(yr, parseInt(mSlash[1], 10) - 1, parseInt(mSlash[2], 10));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+export function extractJobDeadlineDate(job) {
+  if (!job) return null;
+  const explicit = job.deadline || job.submissionDeadline;
+  if (explicit) {
+    const d = parseLooseJobDate(explicit);
+    if (d) return d;
+  }
+  const desc = `${job.rawDescription || ''}\n${job.description || ''}`;
+  if (desc) {
+    const m = desc.match(/(?:submission\s*deadline|deadline|due\s*date|due\s*by|due\s*to\s*[a-z]+|closes?)\s*[:\-]?\s*(?:due\s*to\s*[a-z]+\s*)?(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}-[A-Za-z]{3}-\d{2,4})/i);
+    if (m && m[1]) {
+      const d = parseLooseJobDate(m[1]);
+      if (d) return d;
+    }
+  }
+  return null;
+}
+
+export function getJobPostedTimestamp(job) {
+  if (!job) return 0;
+  const candidates = [job.post_date, job.postDate, job.postedDate, job.creationDate, job.createdAt, job.ingested_at];
+  for (const val of candidates) {
+    const d = parseLooseJobDate(val);
+    if (d) return d.getTime();
+  }
+  return 0;
+}
+
 export function isJobExpired(job) {
   if (!job) return true;
   const s = String(job.status || '').toLowerCase().trim();
-  if (s === 'closed' || s === 'expired' || s === 'inactive' || s === 'filled' || s === 'cancelled') return true;
+  if (['closed', 'expired', 'inactive', 'filled', 'cancelled', 'bank', 'banked', 'hold', 'on hold'].includes(s)) return true;
 
-  const dl = job.deadline || job.submissionDeadline;
-  if (dl) {
-    const deadlineDate = new Date(dl);
-    if (!isNaN(deadlineDate.getTime())) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      deadlineDate.setHours(0, 0, 0, 0);
-      if (today > deadlineDate) return true;
-    }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const deadlineDate = extractJobDeadlineDate(job);
+  if (deadlineDate) {
+    const dlNorm = new Date(deadlineDate);
+    dlNorm.setHours(0, 0, 0, 0);
+    if (today > dlNorm) return true;
+    return false;
   }
+
+  // No explicit/description deadline: auto-expire stale requisitions (> 14 days since last seen/posted)
+  const activeRefDate = parseLooseJobDate(job.last_seen_at) || new Date(getJobPostedTimestamp(job));
+  if (activeRefDate && !isNaN(activeRefDate.getTime()) && activeRefDate.getTime() > 0) {
+    const ageMs = today.getTime() - activeRefDate.getTime();
+    if (ageMs > 14 * 24 * 60 * 60 * 1000) return true;
+  }
+
   return false;
 }
 
@@ -5987,6 +6058,9 @@ app.get('/api/jobs', (_req, res) => {
   const sanitized = Array.from(uniqueMap.values());
 
   const sorted = [...sanitized].sort((a, b) => {
+    const tA = getJobPostedTimestamp(a);
+    const tB = getJobPostedTimestamp(b);
+    if (tB !== tA) return tB - tA;
     const aNum = parseInt(String(a.reqId || a.id).replace(/\D/g, ''), 10) || 0;
     const bNum = parseInt(String(b.reqId || b.id).replace(/\D/g, ''), 10) || 0;
     return bNum - aNum;
@@ -13697,31 +13771,7 @@ function calculateCandidateMatch(candSkills = [], job) {
 
 // Helper to strictly determine if a job requisition is active, open, and unexpired
 function isJobActiveAndOpen(job) {
-  if (!job) return false;
-  const s = String(job.status || '').toLowerCase().trim();
-  if (['closed', 'bank', 'banked', 'filled', 'cancelled', 'expired', 'hold', 'on hold'].includes(s)) return false;
-
-  // Check deadline date
-  if (job.deadline) {
-    const d = new Date(job.deadline);
-    if (!isNaN(d.getTime())) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      if (d < today) return false;
-    }
-  }
-
-  // Check description text for submission deadline
-  if (job.description && typeof job.description === 'string') {
-    const m = job.description.match(/submission\s+deadline\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
-    if (m) {
-      const d = new Date(m[1]);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      if (!isNaN(d.getTime()) && d < today) return false;
-    }
-  }
-  return true;
+  return Boolean(job) && !isJobExpired(job);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -14365,8 +14415,8 @@ app.get('/api/recruiter/email-streams', (req, res) => {
       }
     }
 
-    const cleanReqId = targetJob ? String(targetJob.id).replace(/^J-/, '') : (c.targetReqId || c.reqId || null);
-    const finalScore = (targetJob && c.matchScore) ? c.matchScore : (c.matchScore || matchAnalysis.matchScore);
+    const cleanReqId = targetJob ? String(targetJob.id).replace(/^J-/, '') : null;
+    const finalScore = targetJob ? ((c.matchScore) ? c.matchScore : matchAnalysis.matchScore) : null;
 
     const cleanCurrentCo = c.currentCompany && !String(c.currentCompany).includes('undefined')
       ? c.currentCompany
@@ -14425,8 +14475,8 @@ app.get('/api/recruiter/email-streams', (req, res) => {
       isSpamRecovery: sourceCategory === 'email_spam' || !!c.isSpamRecovery,
       matchScore: finalScore,
       targetReqId: cleanReqId,
-      matchedJobTitle: targetJob ? (targetJob.title || targetJob.jobTitle || 'Open Requisition') : (c.matchedJobTitle || c.jobTitle || c.role || 'General Sourcing Pool'),
-      matchedJobClient: targetJob ? (targetJob.client || targetJob.customer || 'Direct Client') : (c.matchedJobClient || c.client || 'Direct Client'),
+      matchedJobTitle: targetJob ? (targetJob.title || targetJob.jobTitle || 'Open Requisition') : 'General Sourcing Pool',
+      matchedJobClient: targetJob ? (targetJob.client || targetJob.customer || 'Direct Client') : 'Talent Pool',
       matchedJobRate: targetJob ? (targetJob.rate || targetJob.payRate || '$75/hr') : (c.matchedJobRate || c.rate || '$75/hr'),
       matchingSkills: matchAnalysis.matchingSkills || [],
       missingSkills: matchAnalysis.missingSkills || [],
@@ -18787,6 +18837,7 @@ app.use((error, _req, res, _next) => {
 async function startServer() {
   await loadCandidatesFromDisk();
   await loadJobsFromDisk();
+  cleanupClosedRequisitionsFromCandidates();
   await loadReportsFromDisk();
   await loadSocialPostsFromDisk();
   await loadScreeningFromDisk();
@@ -18805,6 +18856,7 @@ async function startServer() {
     setTimeout(async () => {
       try {
         await syncCandidatesFromFirestore();
+        cleanupClosedRequisitionsFromCandidates();
         await migrateCandidateAuthenticDocuments();
       } catch (bgErr) {
         console.warn('[Startup BG Sync] Notice:', bgErr.message);

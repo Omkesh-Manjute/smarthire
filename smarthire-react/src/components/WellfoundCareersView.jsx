@@ -528,6 +528,14 @@ export default function WellfoundCareersView({
   const [activeCategoryFilter, setActiveCategoryFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
   const PAGE_SIZE = 15 // 15 requisitions per page matching authentic StaffingOrigin pagination
+  const SECTION_PAGE_SIZE = 6
+  const [sectionPages, setSectionPages] = useState({
+    trending: 1,
+    engineering: 1,
+    dataAnalytics: 1,
+    cloudDevops: 1,
+    managementPublic: 1
+  })
   const [dismissedNotFound, setDismissedNotFound] = useState(false)
   const [isProfileDropdownOpen, setIsProfileDropdownOpen] = useState(false)
   const profileDropdownRef = useRef(null)
@@ -639,12 +647,65 @@ export default function WellfoundCareersView({
     badgeBg: isLight ? '#F3F4F6' : '#1F2937'
   }
 
-  // Filter visible jobs by category tab if selected
-  const categoryFilteredJobs = useMemo(() => {
-    const list = filteredJobs || []
-    if (activeCategoryFilter === 'all') return list
+  const parseJobDateSafe = (val) => {
+    if (!val) return null
+    const s = String(val).trim()
+    if (!s) return null
+    const mMon = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[-/\s](\d{2,4})$/)
+    if (mMon) {
+      const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec']
+      const mIdx = months.indexOf(mMon[2].toLowerCase())
+      if (mIdx !== -1) {
+        let yr = parseInt(mMon[3], 10)
+        if (yr < 100) yr += 2000
+        const d = new Date(yr, mIdx, parseInt(mMon[1], 10))
+        return isNaN(d.getTime()) ? null : d
+      }
+    }
+    const mSlash = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/)
+    if (mSlash) {
+      let yr = parseInt(mSlash[3], 10)
+      if (yr < 100) yr += 2000
+      const d = new Date(yr, parseInt(mSlash[1], 10) - 1, parseInt(mSlash[2], 10))
+      return isNaN(d.getTime()) ? null : d
+    }
+    const d = new Date(s)
+    return isNaN(d.getTime()) ? null : d
+  }
 
-    return list.filter(job => {
+  const getJobPostedTime = (job) => {
+    if (!job) return 0
+    const fields = [job.post_date, job.postDate, job.postedDate, job.creationDate, job.createdAt, job.ingested_at]
+    for (const val of fields) {
+      const d = parseJobDateSafe(val)
+      if (d) return d.getTime()
+    }
+    return 0
+  }
+
+  const formatJobPostedDate = (job) => {
+    const ts = getJobPostedTime(job)
+    if (!ts) return 'Recent'
+    try {
+      return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(ts))
+    } catch (_) {
+      return 'Recent'
+    }
+  }
+
+  // Filter visible jobs by category tab if selected (sorted newest first)
+  const categoryFilteredJobs = useMemo(() => {
+    const baseList = [...(filteredJobs || [])].sort((a, b) => {
+      const tA = getJobPostedTime(a)
+      const tB = getJobPostedTime(b)
+      if (tB !== tA) return tB - tA
+      const aNum = parseInt(String(a.reqId || a.id || '').replace(/\D/g, ''), 10) || 0
+      const bNum = parseInt(String(b.reqId || b.id || '').replace(/\D/g, ''), 10) || 0
+      return bNum - aNum
+    })
+    if (activeCategoryFilter === 'all') return baseList
+
+    return baseList.filter(job => {
       const text = `${job.title || ''} ${(job.skills || []).join(' ')} ${job.rawDescription || job.description || ''}`.toLowerCase()
       if (activeCategoryFilter === 'cloud') {
         return /cloud|aws|azure|gcp|devops|kubernetes|docker|infrastructure|systems\s*admin|network/i.test(text)
@@ -668,6 +729,13 @@ export default function WellfoundCareersView({
   // Reset pagination to page 1 whenever active filter or search queries change
   useEffect(() => {
     setCurrentPage(1)
+    setSectionPages({
+      trending: 1,
+      engineering: 1,
+      dataAnalytics: 1,
+      cloudDevops: 1,
+      managementPublic: 1
+    })
   }, [activeCategoryFilter, selectedCountry, searchQuery, selectedLocation])
 
   // Total pages and paginated slice of categoryFilteredJobs
@@ -762,20 +830,29 @@ export default function WellfoundCareersView({
     )
   }
 
-  // Strictly filter for open, non-expired jobs across all public views
+  // Strictly filter for open, non-expired jobs across all public views (sorted newest first)
   const openJobs = useMemo(() => {
-    return (jobs || []).filter(j => !isJobExpired || !isJobExpired(j))
+    return [...(jobs || [])]
+      .filter(j => !isJobExpired || !isJobExpired(j))
+      .sort((a, b) => {
+        const tA = getJobPostedTime(a)
+        const tB = getJobPostedTime(b)
+        if (tB !== tA) return tB - tA
+        const aNum = parseInt(String(a.reqId || a.id || '').replace(/\D/g, ''), 10) || 0
+        const bNum = parseInt(String(b.reqId || b.id || '').replace(/\D/g, ''), 10) || 0
+        return bNum - aNum
+      })
   }, [jobs, isJobExpired])
 
-  // Categorized Buckets for Page 1 default view
+  // Categorized Buckets for Page 1 default view (full sorted lists for per-section pagination)
   const categorizedJobBuckets = useMemo(() => {
     const list = openJobs
     return {
-      trending: list.slice(0, 6),
-      engineering: list.filter(j => /software|engineer|developer|java|python|c#|\.net|react|full\s*stack|frontend|backend/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`)).slice(0, 6),
-      dataAnalytics: list.filter(j => /data|analytics|analyst|bi|power\s*bi|sql|etl|machine\s*learning|ai|scientist/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`)).slice(0, 6),
-      cloudDevops: list.filter(j => /cloud|aws|azure|gcp|devops|kubernetes|docker|infrastructure|terraform/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`)).slice(0, 6),
-      managementPublic: list.filter(j => /director|manager|lead|scrum|product|project|program|business\s*analyst|health|clinical|med/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`)).slice(0, 6)
+      trending: list,
+      engineering: list.filter(j => /software|engineer|developer|java|python|c#|\.net|react|full\s*stack|frontend|backend/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`)),
+      dataAnalytics: list.filter(j => /data|analytics|analyst|bi|power\s*bi|sql|etl|machine\s*learning|ai|scientist/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`)),
+      cloudDevops: list.filter(j => /cloud|aws|azure|gcp|devops|kubernetes|docker|infrastructure|terraform/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`)),
+      managementPublic: list.filter(j => /director|manager|lead|scrum|product|project|program|business\s*analyst|health|clinical|med/i.test(`${j.title || ''} ${(j.skills || []).join(' ')}`))
     }
   }, [openJobs])
 
@@ -1027,7 +1104,7 @@ export default function WellfoundCareersView({
         onClick={() => handleSelectJob(job.id)}
         style={{
           display: 'grid',
-          gridTemplateColumns: 'minmax(270px, 2.3fr) minmax(170px, 1.3fr) minmax(160px, 1.2fr) minmax(130px, 1fr) minmax(105px, 0.7fr)',
+          gridTemplateColumns: 'minmax(235px, 2.05fr) minmax(150px, 1.15fr) minmax(145px, 1.15fr) minmax(120px, 0.9fr) minmax(105px, 0.8fr) minmax(98px, 0.65fr)',
           alignItems: 'center',
           gap: 12,
           padding: '13px 18px',
@@ -1163,7 +1240,19 @@ export default function WellfoundCareersView({
           </span>
         </div>
 
-        {/* Column 5: Action Button (View Job) */}
+        {/* Column 5: Posted Date */}
+        <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+          <span style={{
+            fontSize: 12,
+            fontWeight: 600,
+            color: colors.textSecondary,
+            whiteSpace: 'nowrap'
+          }}>
+            {formatJobPostedDate(job)}
+          </span>
+        </div>
+
+        {/* Column 6: Action Button (View Job) */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, flexShrink: 0 }}>
           <button
             onClick={(e) => {
@@ -1208,7 +1297,7 @@ export default function WellfoundCareersView({
   const renderTableHeader = () => (
     <div style={{
       display: 'grid',
-      gridTemplateColumns: 'minmax(270px, 2.3fr) minmax(170px, 1.3fr) minmax(160px, 1.2fr) minmax(130px, 1fr) minmax(105px, 0.7fr)',
+      gridTemplateColumns: 'minmax(235px, 2.05fr) minmax(150px, 1.15fr) minmax(145px, 1.15fr) minmax(120px, 0.9fr) minmax(105px, 0.8fr) minmax(98px, 0.65fr)',
       alignItems: 'center',
       gap: 12,
       padding: '10px 18px',
@@ -1227,9 +1316,92 @@ export default function WellfoundCareersView({
       <div>Client Domain</div>
       <div>Location &amp; Mode</div>
       <div>Engagement / Auth</div>
+      <div>Posted Date</div>
       <div style={{ textAlign: 'right' }}>Action</div>
     </div>
   )
+
+  const renderSectionFooterPagination = (sectionKey, totalItems) => {
+    const secTotalPages = Math.max(1, Math.ceil(totalItems / SECTION_PAGE_SIZE))
+    const secPage = Math.min(sectionPages[sectionKey] || 1, secTotalPages)
+    if (totalItems === 0) return null
+    const startIdx = (secPage - 1) * SECTION_PAGE_SIZE + 1
+    const endIdx = Math.min(secPage * SECTION_PAGE_SIZE, totalItems)
+
+    const changePage = (delta) => {
+      setSectionPages(prev => {
+        const cur = prev[sectionKey] || 1
+        const next = Math.max(1, Math.min(secTotalPages, cur + delta))
+        return { ...prev, [sectionKey]: next }
+      })
+    }
+
+    return (
+      <div style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '10px 18px',
+        backgroundColor: isLight ? '#F8FAFC' : '#111827',
+        borderTop: `1px solid ${colors.border}`,
+        gap: 12,
+        flexWrap: 'wrap'
+      }}>
+        <span style={{ fontSize: 12.5, color: colors.textSecondary, fontWeight: 500 }}>
+          Showing {startIdx}–{endIdx} of {totalItems} positions
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            onClick={() => changePage(-1)}
+            disabled={secPage <= 1}
+            aria-label={`Previous ${sectionKey} jobs`}
+            style={{
+              width: 32,
+              height: 32,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: 8,
+              border: `1px solid ${colors.border}`,
+              backgroundColor: isLight ? '#FFFFFF' : '#1F2937',
+              color: colors.textPrimary,
+              cursor: secPage <= 1 ? 'not-allowed' : 'pointer',
+              opacity: secPage <= 1 ? 0.38 : 1,
+              transition: 'all 0.15s ease'
+            }}
+          >
+            <ChevronLeftIcon size={15} color="currentColor" />
+          </button>
+          <span style={{ fontSize: 12.5, fontWeight: 600, color: colors.textPrimary, minWidth: 74, textAlign: 'center' }}>
+            Page {secPage} of {secTotalPages}
+          </span>
+          <button
+            type="button"
+            onClick={() => changePage(1)}
+            disabled={secPage >= secTotalPages}
+            aria-label={`Next ${sectionKey} jobs`}
+            style={{
+              width: 32,
+              height: 32,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: 8,
+              border: `1px solid ${colors.border}`,
+              backgroundColor: isLight ? '#FFFFFF' : '#1F2937',
+              color: colors.textPrimary,
+              cursor: secPage >= secTotalPages ? 'not-allowed' : 'pointer',
+              opacity: secPage >= secTotalPages ? 0.38 : 1,
+              transition: 'all 0.15s ease'
+            }}
+          >
+            <ChevronRightIcon size={15} color="currentColor" />
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   // ─── Dedicated Reusable Google AdSense & Highlights Sidebar ───────────────
   const renderSidebarAds = () => (
@@ -2499,7 +2671,7 @@ export default function WellfoundCareersView({
                       ) : (
                         <>
                           <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                            <div style={{ minWidth: 780 }}>
+                            <div style={{ minWidth: 900 }}>
                               {renderTableHeader()}
                               {paginatedJobs.map(job => renderJobRow(job))}
                             </div>
@@ -2635,11 +2807,14 @@ export default function WellfoundCareersView({
                       </div>
                       <div style={{ border: `1px solid ${colors.border}`, borderRadius: 12, overflow: 'hidden' }}>
                         <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <div style={{ minWidth: 780 }}>
+                          <div style={{ minWidth: 900 }}>
                             {renderTableHeader()}
-                            {categorizedJobBuckets.trending.map(job => renderJobRow(job))}
+                            {categorizedJobBuckets.trending
+                              .slice(((sectionPages.trending || 1) - 1) * SECTION_PAGE_SIZE, (sectionPages.trending || 1) * SECTION_PAGE_SIZE)
+                              .map(job => renderJobRow(job))}
                           </div>
                         </div>
+                        {renderSectionFooterPagination('trending', categorizedJobBuckets.trending.length)}
                       </div>
                     </div>
 
@@ -2666,11 +2841,14 @@ export default function WellfoundCareersView({
                       </div>
                       <div style={{ border: `1px solid ${colors.border}`, borderRadius: 12, overflow: 'hidden' }}>
                         <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <div style={{ minWidth: 780 }}>
+                          <div style={{ minWidth: 900 }}>
                             {renderTableHeader()}
-                            {categorizedJobBuckets.engineering.map(job => renderJobRow(job))}
+                            {categorizedJobBuckets.engineering
+                              .slice(((sectionPages.engineering || 1) - 1) * SECTION_PAGE_SIZE, (sectionPages.engineering || 1) * SECTION_PAGE_SIZE)
+                              .map(job => renderJobRow(job))}
                           </div>
                         </div>
+                        {renderSectionFooterPagination('engineering', categorizedJobBuckets.engineering.length)}
                       </div>
                     </div>
 
@@ -2697,11 +2875,14 @@ export default function WellfoundCareersView({
                       </div>
                       <div style={{ border: `1px solid ${colors.border}`, borderRadius: 12, overflow: 'hidden' }}>
                         <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <div style={{ minWidth: 780 }}>
+                          <div style={{ minWidth: 900 }}>
                             {renderTableHeader()}
-                            {categorizedJobBuckets.dataAnalytics.map(job => renderJobRow(job))}
+                            {categorizedJobBuckets.dataAnalytics
+                              .slice(((sectionPages.dataAnalytics || 1) - 1) * SECTION_PAGE_SIZE, (sectionPages.dataAnalytics || 1) * SECTION_PAGE_SIZE)
+                              .map(job => renderJobRow(job))}
                           </div>
                         </div>
+                        {renderSectionFooterPagination('dataAnalytics', categorizedJobBuckets.dataAnalytics.length)}
                       </div>
                     </div>
 
@@ -2728,11 +2909,14 @@ export default function WellfoundCareersView({
                       </div>
                       <div style={{ border: `1px solid ${colors.border}`, borderRadius: 12, overflow: 'hidden' }}>
                         <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <div style={{ minWidth: 780 }}>
+                          <div style={{ minWidth: 900 }}>
                             {renderTableHeader()}
-                            {categorizedJobBuckets.cloudDevops.map(job => renderJobRow(job))}
+                            {categorizedJobBuckets.cloudDevops
+                              .slice(((sectionPages.cloudDevops || 1) - 1) * SECTION_PAGE_SIZE, (sectionPages.cloudDevops || 1) * SECTION_PAGE_SIZE)
+                              .map(job => renderJobRow(job))}
                           </div>
                         </div>
+                        {renderSectionFooterPagination('cloudDevops', categorizedJobBuckets.cloudDevops.length)}
                       </div>
                     </div>
 
@@ -2759,11 +2943,14 @@ export default function WellfoundCareersView({
                       </div>
                       <div style={{ border: `1px solid ${colors.border}`, borderRadius: 12, overflow: 'hidden' }}>
                         <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                          <div style={{ minWidth: 780 }}>
+                          <div style={{ minWidth: 900 }}>
                             {renderTableHeader()}
-                            {categorizedJobBuckets.managementPublic.map(job => renderJobRow(job))}
+                            {categorizedJobBuckets.managementPublic
+                              .slice(((sectionPages.managementPublic || 1) - 1) * SECTION_PAGE_SIZE, (sectionPages.managementPublic || 1) * SECTION_PAGE_SIZE)
+                              .map(job => renderJobRow(job))}
                           </div>
                         </div>
+                        {renderSectionFooterPagination('managementPublic', categorizedJobBuckets.managementPublic.length)}
                       </div>
                     </div>
                   </div>
