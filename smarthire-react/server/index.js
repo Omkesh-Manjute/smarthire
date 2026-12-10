@@ -1216,7 +1216,8 @@ async function loadCandidatesFromDisk() {
         console.log(`🧹 Pruned ${beforeCount - candidatesStore.length} corrupted records from candidatesStore.`);
         saveCandidatesToDisk();
       }
-      // Sanitize scraped/harvested email candidates on load: ensure they do NOT masquerade as Job Site applications
+      // Sanitize scraped/harvested email candidates & malformed names/emails on load
+      let sanitizedProfiles = false;
       candidatesStore.forEach(c => {
         if (!c) return;
         const isEmailScraped = String(c.id || '').startsWith('cand-email') || String(c.candidate_id || '').startsWith('cand-email');
@@ -1229,7 +1230,21 @@ async function loadCandidatesFromDisk() {
             c.source = (c.folder === 'SPAM' || c.isSpamRecovery) ? 'Yahoo Spam Folder' : 'Yahoo Inbox';
           }
         }
+        // Clean glued phone digits from malformed email (e.g. ravi647-492-7924ranugula9@gmail.com -> raviranugula9@gmail.com)
+        if (c.email && /\d{3}[-.]\d{3}[-.]\d{4}/.test(c.email)) {
+          c.email = c.email.replace(/\d{3}[-.]\d{3}[-.]\d{4}/g, '').trim();
+          sanitizedProfiles = true;
+        }
+        // Replace resume section header mistakenly captured as candidate name
+        if (c.name && /^(professional\s+summary|career\s+summary|executive\s+summary|summary|resume|curriculum\s+vitae|objective|profile)$/i.test(c.name.trim())) {
+          const emailPrefix = (c.email || '').split('@')[0].replace(/[0-9._-]+/g, ' ').trim();
+          c.name = emailPrefix ? emailPrefix.split(/\s+/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') : 'Applicant';
+          sanitizedProfiles = true;
+        }
       });
+      if (sanitizedProfiles) {
+        saveCandidatesToDisk();
+      }
 
       console.log(`📂 Loaded ${candidatesStore.length} candidate(s) from disk.`)
     } else {
@@ -2824,15 +2839,37 @@ async function callGroqAI(systemPrompt, userPrompt, jsonMode = false) {
     finalSystemPrompt += "\n\nCRITICAL: You MUST return a valid JSON object. Do NOT wrap the JSON in markdown code blocks (e.g. do NOT use ```json or ```). Output only the raw JSON text starting with '{' and ending with '}'.";
   }
 
+const groqModelCooldowns = new Map();
+
+function getHealthyGroqModels(baseList) {
+  const now = Date.now();
+  const unique = [...new Set(baseList.filter(Boolean))];
+  const ready = unique.filter(m => (groqModelCooldowns.get(m) || 0) <= now);
+  return ready.length > 0 ? ready : unique;
+}
+
+function markGroqModelCooldown(modelName, errText = '', status = 0) {
+  if (status !== 429 && !String(errText).includes('rate_limit_exceeded')) return;
+  let waitMs = 10 * 60 * 1000;
+  const m = String(errText).match(/try again in\s+(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+  if (m) {
+    const mins = parseInt(m[1] || '0', 10);
+    const secs = parseFloat(m[2] || '0');
+    waitMs = Math.max(60 * 1000, (mins * 60 + secs) * 1000);
+  }
+  groqModelCooldowns.set(modelName, Date.now() + waitMs);
+}
+
   const url = 'https://api.groq.com/openai/v1/chat/completions';
   
-  // Read model from env vars (e.g. Render config), or use fallback list
+  // Read model from env vars (e.g. Render config), or use active fallback list
   const preferredModel = process.env.GROQ_MODEL || process.env.GROQ_MODEL_ID;
-  const modelsToTry = [];
+  const rawModels = [];
   if (preferredModel) {
-    modelsToTry.push(preferredModel.trim());
+    rawModels.push(preferredModel.trim());
   }
-  modelsToTry.push('openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'mixtral-8x7b-32768', 'gemma2-9b-it');
+  rawModels.push('openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant');
+  const modelsToTry = getHealthyGroqModels(rawModels);
   let lastError = null;
 
   for (const modelName of modelsToTry) {
@@ -2855,6 +2892,12 @@ async function callGroqAI(systemPrompt, userPrompt, jsonMode = false) {
 
       if (!response.ok) {
         const errText = await response.text();
+        if (response.status === 429 || errText.includes('rate_limit_exceeded')) {
+          markGroqModelCooldown(modelName, errText, response.status);
+          console.warn(`⚠️ Groq model ${modelName} rate-limited (429). Placing on cooldown and switching model...`);
+          lastError = new Error(`Groq API rate limit for model ${modelName}`);
+          continue;
+        }
         if (response.status === 404 || errText.includes('model_not_found') || response.status === 403 || response.status === 400) {
           console.warn(`⚠️ Groq model ${modelName} failed (Status ${response.status}). Retrying with next fallback model...`);
           lastError = new Error(`Groq API error for model ${modelName}: ${errText}`);
@@ -5055,11 +5098,12 @@ Goal: "${goal}"`;
   if (provider === 'groq') {
     const url = 'https://api.groq.com/openai/v1/chat/completions';
     const preferredModel = process.env.GROQ_MODEL || process.env.GROQ_MODEL_ID;
-    const modelsToTry = [];
+    const rawModels = [];
     if (preferredModel) {
-      modelsToTry.push(preferredModel.trim());
+      rawModels.push(preferredModel.trim());
     }
-    modelsToTry.push('openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'mixtral-8x7b-32768', 'gemma2-9b-it');
+    rawModels.push('openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant');
+    const modelsToTry = getHealthyGroqModels(rawModels);
     let lastError = null;
 
     for (const modelName of modelsToTry) {
@@ -5082,6 +5126,12 @@ Goal: "${goal}"`;
 
         if (!response.ok) {
           const errText = await response.text();
+          if (response.status === 429 || errText.includes('rate_limit_exceeded')) {
+            markGroqModelCooldown(modelName, errText, response.status);
+            console.warn(`⚠️ Groq model ${modelName} rate-limited in callAiJson (429). Placing on cooldown and switching...`);
+            lastError = new Error(`Groq API rate limit for model ${modelName}`);
+            continue;
+          }
           if (response.status === 404 || errText.includes('model_not_found') || response.status === 403 || response.status === 400) {
             console.warn(`⚠️ Groq model ${modelName} failed in callAiJson (Status ${response.status}). Trying next...`);
             lastError = new Error(`Groq API error for model ${modelName}: ${errText}`);
@@ -14835,10 +14885,11 @@ function cleanupClosedRequisitionsFromCandidates() {
   let modified = false;
   candidatesStore.forEach(c => {
     if (c.targetReqId && closedJobIds.has(String(c.targetReqId).replace(/^J-/, ''))) {
+      c.lastClosedReqId = String(c.targetReqId).replace(/^J-/, '');
       c.targetReqId = null;
       c.matchedJobTitle = 'General Sourcing Pool';
       c.matchedJobClient = 'Talent Pool (No active requisition match)';
-      c.matchScore = 65;
+      c.matchScore = null;
       modified = true;
     }
   });

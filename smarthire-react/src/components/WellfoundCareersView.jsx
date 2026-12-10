@@ -526,6 +526,7 @@ export default function WellfoundCareersView({
   const [heroTitleQuery, setHeroTitleQuery] = useState(searchQuery || '')
   const [heroLocationQuery, setHeroLocationQuery] = useState(selectedLocation === 'All' ? '' : selectedLocation)
   const [activeCategoryFilter, setActiveCategoryFilter] = useState('all')
+  const [quickModeFilter, setQuickModeFilter] = useState('all') // 'all' | 'remote' | 'closing_soon'
   const [currentPage, setCurrentPage] = useState(1)
   const PAGE_SIZE = 15 // 15 requisitions per page matching authentic StaffingOrigin pagination
   const SECTION_PAGE_SIZE = 6
@@ -693,9 +694,31 @@ export default function WellfoundCareersView({
     }
   }
 
-  // Filter visible jobs by category tab if selected (sorted newest first)
+  const getDeadlineBadgeInfo = (job) => {
+    if (!job) return null
+    const dlRaw = job.deadline || job.submissionDeadline
+    if (!dlRaw) return null
+    const dlDate = parseJobDateSafe(dlRaw)
+    if (!dlDate) return null
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    const dlNorm = new Date(dlDate)
+    dlNorm.setHours(0, 0, 0, 0)
+    const diffDays = Math.round((dlNorm.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
+    if (diffDays < 0 || diffDays > 5) return null
+    if (diffDays === 0) return { label: 'Closing Today', urgent: true }
+    if (diffDays === 1) return { label: 'Closes Tomorrow', urgent: true }
+    try {
+      const fmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(dlNorm)
+      return { label: `Closes ${fmt}`, urgent: diffDays <= 3 }
+    } catch (_) {
+      return { label: 'Closing Soon', urgent: true }
+    }
+  }
+
+  // Filter visible jobs by category tab & quick filters if selected (sorted newest first)
   const categoryFilteredJobs = useMemo(() => {
-    const baseList = [...(filteredJobs || [])].sort((a, b) => {
+    let baseList = [...(filteredJobs || [])].sort((a, b) => {
       const tA = getJobPostedTime(a)
       const tB = getJobPostedTime(b)
       if (tB !== tA) return tB - tA
@@ -703,6 +726,13 @@ export default function WellfoundCareersView({
       const bNum = parseInt(String(b.reqId || b.id || '').replace(/\D/g, ''), 10) || 0
       return bNum - aNum
     })
+
+    if (quickModeFilter === 'remote') {
+      baseList = baseList.filter(j => resolveWorkArrangement(j) === 'Remote')
+    } else if (quickModeFilter === 'closing_soon') {
+      baseList = baseList.filter(j => Boolean(getDeadlineBadgeInfo(j)))
+    }
+
     if (activeCategoryFilter === 'all') return baseList
 
     return baseList.filter(job => {
@@ -724,7 +754,7 @@ export default function WellfoundCareersView({
       }
       return true
     })
-  }, [filteredJobs, activeCategoryFilter])
+  }, [filteredJobs, activeCategoryFilter, quickModeFilter])
 
   // Reset pagination to page 1 whenever active filter or search queries change
   useEffect(() => {
@@ -736,7 +766,7 @@ export default function WellfoundCareersView({
       cloudDevops: 1,
       managementPublic: 1
     })
-  }, [activeCategoryFilter, selectedCountry, searchQuery, selectedLocation])
+  }, [activeCategoryFilter, quickModeFilter, selectedCountry, searchQuery, selectedLocation])
 
   // Total pages and paginated slice of categoryFilteredJobs
   const totalPages = Math.ceil(categoryFilteredJobs.length / PAGE_SIZE) || 1
@@ -977,7 +1007,12 @@ export default function WellfoundCareersView({
       ldScript.type = 'application/ld+json'
 
       const isRemote = selWorkMode.toLowerCase().includes('remote')
-      const validUntil = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+      const postedTs = getJobPostedTime(selectedJob)
+      const datePostedIso = postedTs ? new Date(postedTs).toISOString().split('T')[0] : new Date().toISOString().split('T')[0]
+      const dlParsed = parseJobDateSafe(selectedJob.deadline || selectedJob.submissionDeadline)
+      const validUntil = (dlParsed && !isNaN(dlParsed.getTime()))
+        ? dlParsed.toISOString().split('T')[0]
+        : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
 
       const jobPostingSchema = {
         "@context": "https://schema.org/",
@@ -989,7 +1024,7 @@ export default function WellfoundCareersView({
           "name": "SmartHire ATS",
           "value": resolveReqId(selectedJob.reqId || selectedJob.id, selectedJob)
         },
-        "datePosted": selectedJob.creationDate ? new Date(selectedJob.creationDate).toISOString().split('T')[0] : '2026-09-15',
+        "datePosted": datePostedIso,
         "validThrough": validUntil,
         "employmentType": "CONTRACTOR",
         "hiringOrganization": {
@@ -1157,12 +1192,34 @@ export default function WellfoundCareersView({
                 </span>
               )}
             </div>
-            <div style={{ fontSize: 11.5, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ fontSize: 11.5, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <span style={{ fontWeight: 600, color: '#2563EB' }}>
                 {formatExperience ? formatExperience(job) : '5+ Years Exp'}
               </span>
               <span style={{ color: colors.textMuted }}>•</span>
               <span style={{ color: colors.textMuted }}>Contract / W2 / C2C</span>
+              <span style={{ color: colors.textMuted }}>•</span>
+              <span style={{ fontWeight: 600, color: colors.textSecondary }}>
+                Req #{resolveReqId(job.reqId || job.id, job)}
+              </span>
+              {(() => {
+                const dlBadge = getDeadlineBadgeInfo(job)
+                if (!dlBadge) return null
+                return (
+                  <span style={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    padding: '1px 7px',
+                    borderRadius: 10,
+                    backgroundColor: dlBadge.urgent ? (isLight ? '#FEF2F2' : '#450A0A') : (isLight ? '#FFFBEB' : '#451A03'),
+                    color: dlBadge.urgent ? (isLight ? '#B91C1C' : '#FCA5A5') : (isLight ? '#B45309' : '#FDE68A'),
+                    border: `1px solid ${dlBadge.urgent ? (isLight ? '#FECACA' : '#991B1B') : (isLight ? '#FDE68A' : '#92400E')}`,
+                    whiteSpace: 'nowrap'
+                  }}>
+                    {dlBadge.label}
+                  </span>
+                )
+              })()}
             </div>
           </div>
         </div>
@@ -1412,54 +1469,57 @@ export default function WellfoundCareersView({
       flexDirection: 'column',
       gap: 16
     }}>
-      {/* AdSense Unit 1: Sponsored Display Box */}
+      {/* Instant Resume Drop / Priority Talent Network Card */}
       <div style={{
         border: `1px solid ${colors.border}`,
         borderRadius: 14,
         backgroundColor: colors.cardBg,
-        padding: 16,
+        padding: 18,
         boxShadow: isLight ? '0 2px 8px rgba(0,0,0,0.03)' : 'none',
-        textAlign: 'center'
+        textAlign: 'left'
       }}>
         <div style={{
           fontSize: 10,
           fontWeight: 800,
           letterSpacing: '0.08em',
-          color: colors.textMuted,
+          color: '#2563EB',
           textTransform: 'uppercase',
-          marginBottom: 10
+          marginBottom: 8
         }}>
-          SPONSORED / ADVERTISEMENT
+          PRIORITY TALENT NETWORK
         </div>
-
-        {/* Google AdSense Responsive Unit */}
-        <div style={{
-          minHeight: 180,
-          backgroundColor: isLight ? '#F9FAFB' : '#171F2C',
-          borderRadius: 10,
-          border: `1px dashed ${colors.border}`,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: 14,
-          gap: 8
-        }}>
-          <ins
-            className="adsbygoogle"
-            style={{ display: 'block', width: '100%', height: 140 }}
-            data-ad-client="ca-pub-XXXXXXXXXXXXXXXX"
-            data-ad-slot="9876543210"
-            data-ad-format="auto"
-            data-full-width-responsive="true"
-          />
-          <div style={{ fontSize: 12, fontWeight: 700, color: colors.textPrimary }}>
-            Direct Fortune 500 Contracts
-          </div>
-          <div style={{ fontSize: 11.5, color: colors.textSecondary, lineHeight: 1.4 }}>
-            Fast-track your application with priority recruiter review.
-          </div>
+        <div style={{ fontSize: 15, fontWeight: 700, color: colors.textPrimary, marginBottom: 6, lineHeight: 1.3 }}>
+          Drop your resume for instant AI matching
         </div>
+        <div style={{ fontSize: 12.5, color: colors.textSecondary, lineHeight: 1.45, marginBottom: 14 }}>
+          Get fast-tracked across direct Fortune 500 &amp; State IT C2C/W2 contracts as soon as matching requisitions open.
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowCvUploadModal && setShowCvUploadModal(true)}
+          style={{
+            width: '100%',
+            padding: '9px 14px',
+            borderRadius: 8,
+            border: 'none',
+            backgroundColor: '#1E1B4B',
+            color: '#FFFFFF',
+            fontSize: 13,
+            fontWeight: 700,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8
+          }}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+          <span>Submit Resume</span>
+        </button>
       </div>
 
       {/* Checklist Card: "Level up your job search" (Reference Card) */}
@@ -2491,21 +2551,56 @@ export default function WellfoundCareersView({
                 onClick={() => {
                   if (setSelectedCountry) setSelectedCountry('ALL')
                   setActiveCategoryFilter('all')
+                  setQuickModeFilter('all')
                 }}
                 style={{
                   padding: '6px 16px',
                   borderRadius: 20,
                   fontSize: 13,
                   fontWeight: 600,
-                  border: `1px solid ${(activeCategoryFilter === 'all' && selectedCountry === 'ALL') ? colors.buttonDark : colors.border}`,
-                  backgroundColor: (activeCategoryFilter === 'all' && selectedCountry === 'ALL') ? colors.buttonDark : colors.cardBg,
-                  color: (activeCategoryFilter === 'all' && selectedCountry === 'ALL') ? colors.buttonDarkText : colors.textPrimary,
+                  border: `1px solid ${(activeCategoryFilter === 'all' && quickModeFilter === 'all' && selectedCountry === 'ALL') ? colors.buttonDark : colors.border}`,
+                  backgroundColor: (activeCategoryFilter === 'all' && quickModeFilter === 'all' && selectedCountry === 'ALL') ? colors.buttonDark : colors.cardBg,
+                  color: (activeCategoryFilter === 'all' && quickModeFilter === 'all' && selectedCountry === 'ALL') ? colors.buttonDarkText : colors.textPrimary,
                   cursor: 'pointer',
                   transition: 'all 0.15s ease',
                   whiteSpace: 'nowrap'
                 }}
               >
                 All Requisitions ({openJobs.length})
+              </button>
+              <button
+                onClick={() => setQuickModeFilter(prev => prev === 'remote' ? 'all' : 'remote')}
+                style={{
+                  padding: '6px 16px',
+                  borderRadius: 20,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: `1px solid ${quickModeFilter === 'remote' ? '#15803D' : colors.border}`,
+                  backgroundColor: quickModeFilter === 'remote' ? '#DCFCE7' : colors.cardBg,
+                  color: quickModeFilter === 'remote' ? '#15803D' : colors.textPrimary,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Remote Only
+              </button>
+              <button
+                onClick={() => setQuickModeFilter(prev => prev === 'closing_soon' ? 'all' : 'closing_soon')}
+                style={{
+                  padding: '6px 16px',
+                  borderRadius: 20,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  border: `1px solid ${quickModeFilter === 'closing_soon' ? '#B91C1C' : colors.border}`,
+                  backgroundColor: quickModeFilter === 'closing_soon' ? '#FEF2F2' : colors.cardBg,
+                  color: quickModeFilter === 'closing_soon' ? '#B91C1C' : colors.textPrimary,
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Closing Soon
               </button>
               <button
                 onClick={() => {
@@ -2638,8 +2733,8 @@ export default function WellfoundCareersView({
             <div className="wellfound-2col-workspace">
               {/* ── Left Column: Job Feeds ── */}
               <div>
-                {/* When User is filtering by country, category, or searching, show flat list */}
-                {activeCategoryFilter !== 'all' || searchQuery || (selectedCountry && selectedCountry !== 'ALL') ? (
+                {/* When User is filtering by country, category, quick mode, or searching, show flat list */}
+                {activeCategoryFilter !== 'all' || quickModeFilter !== 'all' || searchQuery || (selectedCountry && selectedCountry !== 'ALL') ? (
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
                       <h2 style={{ fontSize: 20, fontWeight: 700, color: colors.textPrimary, margin: 0, letterSpacing: '-0.02em' }}>
@@ -2650,7 +2745,9 @@ export default function WellfoundCareersView({
                         {selectedCountry === 'ALL' && activeCategoryFilter === 'data' && 'Data & Analytics Jobs'}
                         {selectedCountry === 'ALL' && activeCategoryFilter === 'health' && 'Public Health & State Jobs'}
                         {selectedCountry === 'ALL' && activeCategoryFilter === 'mgmt' && 'Management & Governance Jobs'}
-                        {selectedCountry === 'ALL' && activeCategoryFilter === 'all' && `Search Results (${categoryFilteredJobs.length})`}
+                        {selectedCountry === 'ALL' && activeCategoryFilter === 'all' && quickModeFilter === 'remote' && `Remote Open Positions (${categoryFilteredJobs.length})`}
+                        {selectedCountry === 'ALL' && activeCategoryFilter === 'all' && quickModeFilter === 'closing_soon' && `Closing Soon Requisitions (${categoryFilteredJobs.length})`}
+                        {selectedCountry === 'ALL' && activeCategoryFilter === 'all' && quickModeFilter === 'all' && `Search Results (${categoryFilteredJobs.length})`}
                       </h2>
                       <span style={{ fontSize: 13, color: colors.textSecondary }}>
                         {categoryFilteredJobs.length > 0 ? `Showing ${(currentPage - 1) * PAGE_SIZE + 1}–${Math.min(currentPage * PAGE_SIZE, categoryFilteredJobs.length)} of ${categoryFilteredJobs.length} positions` : '0 matches'}

@@ -484,8 +484,10 @@ export async function runInfoOriginIngestion() {
     });
 
     let newCount = 0;
+    const activeInfoOriginKeys = new Set();
     scrapeResult.jobs.forEach(job => {
       const key = `job_${job.source}_${job.reqId || job.id}`;
+      activeInfoOriginKeys.add(key);
       const existing = uniqueMap.get(key);
       if (!existing) {
         newCount++;
@@ -500,6 +502,24 @@ export async function runInfoOriginIngestion() {
         });
       }
     });
+
+    // Reconcile InfoOrigin jobs no longer present in the live InfoOrigin feed
+    let closedRemovedCount = 0;
+    if (scrapeResult.jobs.length > 0) {
+      for (const [key, job] of uniqueMap.entries()) {
+        if (job && job.source === 'InfoOrigin' && !activeInfoOriginKeys.has(key)) {
+          const st = String(job.status || '').toLowerCase();
+          if (st !== 'closed' && st !== 'expired') {
+            job.status = 'Closed';
+            job.closed_reason = 'Removed from InfoOrigin active feed';
+            closedRemovedCount++;
+          }
+        }
+      }
+      if (closedRemovedCount > 0) {
+        logger(`  🔒 Closed ${closedRemovedCount} InfoOrigin requisition(s) removed from active feed.`);
+      }
+    }
 
     const updatedJobs = Array.from(uniqueMap.values()).sort((a, b) => {
       // Sort InfoOrigin first if newer, or numeric
