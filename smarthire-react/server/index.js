@@ -1309,23 +1309,7 @@ async function migrateCandidateAuthenticDocuments() {
 
       if (fs.existsSync(fullPath)) {
         const ext = path.extname(cleanFn).toLowerCase();
-        const curText = cand.resumeText || '';
-        const needsTextExtraction = !cand._docParseAttempted && (curText.length < 200 || curText.includes('<style') || curText.includes('<html'));
-
-        if (needsTextExtraction && (ext === '.pdf' || ext === '.docx' || ext === '.doc')) {
-          cand._docParseAttempted = true;
-          touched = true;
-          try {
-            const parsed = await parseResumeText(fullPath, cleanFn, ext === '.pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-            if (parsed && parsed.trim().length > 100) {
-              cand.resumeText = parsed.trim();
-            }
-          } catch (pErr) {
-            console.log(`ℹ️ [Document parse note] ${cand.name}: ${pErr.message}`);
-          }
-          await new Promise(r => setImmediate(r));
-        }
-
+        // Skip heavy startup PDF/DOCX parsing on 512MB server; on-demand /api/candidates/:id/resume handles unparsed files.
         cand.documents = cand.documents || {};
         cand.legalDocs = cand.legalDocs || {};
 
@@ -15201,7 +15185,21 @@ function computeVendorItemMatch(item, activeJobs) {
   const cleanSkills = Array.isArray(item.skills) ? item.skills : (item.skills ? String(item.skills).split(',').map(s => s.trim()) : []);
   const cleanExp = item.experience || '7+ Years';
 
+  // Fast pre-filter: only run full AI scoring on jobs sharing at least 1 role/skill keyword (max 20 jobs)
+  const candTokens = `${cleanRole} ${cleanSkills.join(' ')}`.toLowerCase().split(/[^a-z0-9.#+]+/).filter(w => w.length >= 2);
+  const candidateJobs = [];
   for (const j of activeJobs) {
+    const jText = `${j.title || ''} ${Array.isArray(j.skills) ? j.skills.join(' ') : ''}`.toLowerCase();
+    let hits = 0;
+    for (const tok of candTokens) {
+      if (jText.includes(tok)) hits++;
+    }
+    if (hits > 0) candidateJobs.push({ j, hits });
+  }
+  candidateJobs.sort((a, b) => b.hits - a.hits);
+  const topJobs = candidateJobs.slice(0, 12).map(x => x.j);
+
+  for (const j of topJobs) {
     const scoreObj = evaluateCandidateJobMatch({
       role: cleanRole,
       skills: cleanSkills,
@@ -15243,7 +15241,7 @@ function warmVendorHotlistsMatchCache() {
   let persistedAny = false;
 
   const processChunk = () => {
-    const end = Math.min(idx + 8, vendorHotlistsStore.length);
+    const end = Math.min(idx + 3, vendorHotlistsStore.length);
     for (; idx < end; idx++) {
       const item = vendorHotlistsStore[idx];
       if (!item) continue;
@@ -15259,7 +15257,7 @@ function warmVendorHotlistsMatchCache() {
     }
 
     if (idx < vendorHotlistsStore.length) {
-      setTimeout(processChunk, 35);
+      setTimeout(processChunk, 60);
     } else {
       isWarmingVendorHotlists = false;
       if (persistedAny) {
@@ -15269,7 +15267,7 @@ function warmVendorHotlistsMatchCache() {
     }
   };
 
-  setTimeout(processChunk, 1500);
+  setTimeout(processChunk, 3000);
 }
 
 // GET /api/recruiter/vendor-hotlists - list vendor hotlists with role-based privacy scoping
