@@ -1236,7 +1236,6 @@ async function loadCandidatesFromDisk() {
       candidatesStore = []
       console.log('📂 No existing candidates.json found — starting fresh.')
     }
-    await migrateCandidateAuthenticDocuments();
     cleanupClosedRequisitionsFromCandidates();
     seedPaulWilsonBenchCandidates();
   } catch (err) {
@@ -1273,6 +1272,11 @@ async function migrateCandidateAuthenticDocuments() {
   if (!Array.isArray(candidatesStore) || candidatesStore.length === 0) return;
   let updatedCount = 0;
 
+  let cachedUploadFiles = [];
+  try {
+    cachedUploadFiles = fs.readdirSync(uploadDir);
+  } catch (_) {}
+
   for (const cand of candidatesStore) {
     let touched = false;
 
@@ -1281,16 +1285,15 @@ async function migrateCandidateAuthenticDocuments() {
     let cleanFn = fileRef ? fileRef.replace('/uploads/', '').replace('/uploads/candidate-docs/', '') : '';
     
     // Fallback file lookup by candidate name if missing
-    if (!cleanFn && cand.name) {
+    if (!cleanFn && cand.name && cachedUploadFiles.length > 0) {
       const nameParts = cand.name.toLowerCase().split(/\s+/).filter(p => p.length > 2);
-      try {
-        const uploadFiles = fs.readdirSync(uploadDir);
-        const match = uploadFiles.find(uf => {
+      if (nameParts.length > 0) {
+        const match = cachedUploadFiles.find(uf => {
           const ufLower = uf.toLowerCase();
           return nameParts.every(np => ufLower.includes(np)) && (ufLower.endsWith('.pdf') || ufLower.endsWith('.docx') || ufLower.endsWith('.doc'));
         });
         if (match) cleanFn = match;
-      } catch (_) {}
+      }
     }
 
     if (cleanFn) {
@@ -1307,18 +1310,20 @@ async function migrateCandidateAuthenticDocuments() {
       if (fs.existsSync(fullPath)) {
         const ext = path.extname(cleanFn).toLowerCase();
         const curText = cand.resumeText || '';
-        const needsTextExtraction = curText.length < 2000 || curText.includes('<style') || curText.includes('<html') || curText.includes('Dice');
+        const needsTextExtraction = !cand._docParseAttempted && (curText.length < 200 || curText.includes('<style') || curText.includes('<html'));
 
         if (needsTextExtraction && (ext === '.pdf' || ext === '.docx' || ext === '.doc')) {
+          cand._docParseAttempted = true;
+          touched = true;
           try {
             const parsed = await parseResumeText(fullPath, cleanFn, ext === '.pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
             if (parsed && parsed.trim().length > 100) {
               cand.resumeText = parsed.trim();
-              touched = true;
             }
           } catch (pErr) {
             console.log(`ℹ️ [Document parse note] ${cand.name}: ${pErr.message}`);
           }
+          await new Promise(r => setImmediate(r));
         }
 
         cand.documents = cand.documents || {};
@@ -18783,7 +18788,6 @@ app.use((error, _req, res, _next) => {
 // ─── Start server after initializing databases ───────────────────────────────
 async function startServer() {
   await loadCandidatesFromDisk();
-  await syncCandidatesFromFirestore();
   await loadJobsFromDisk();
   await loadReportsFromDisk();
   await loadSocialPostsFromDisk();
@@ -18798,7 +18802,17 @@ async function startServer() {
     console.log(`📋 Candidates List: http://127.0.0.1:${PORT}/api/candidates`);
     console.log(`⚡ Ingestion Trigger: http://127.0.0.1:${PORT}/api/jobs/ingestion/trigger`);
     console.log(`📋 Ingestion Status: http://127.0.0.1:${PORT}/api/jobs/ingestion/status\n`);
-    warmVendorHotlistsMatchCache();
+
+    // Run Firestore sync, document metadata migration, and vendor hotlist cache warming asynchronously after listening
+    setTimeout(async () => {
+      try {
+        await syncCandidatesFromFirestore();
+        await migrateCandidateAuthenticDocuments();
+      } catch (bgErr) {
+        console.warn('[Startup BG Sync] Notice:', bgErr.message);
+      }
+      warmVendorHotlistsMatchCache();
+    }, 500);
   });
 }
 
