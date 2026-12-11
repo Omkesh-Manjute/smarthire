@@ -38,6 +38,7 @@ export default function EmailContactsDirectory() {
   const [isSendingJd, setIsSendingJd] = useState(false);
   const [sendResult, setSendResult] = useState(null);
   const [targetRecipients, setTargetRecipients] = useState([]);
+  const [deliveryChannel, setDeliveryChannel] = useState('auto');
   const [sendProgress, setSendProgress] = useState({
     current: 0,
     total: 0,
@@ -46,6 +47,8 @@ export default function EmailContactsDirectory() {
     activeEmail: '',
     activeName: '',
     activeCompany: '',
+    activeChannel: '',
+    channelNotice: '',
     errors: []
   });
   const [showErrorDetails, setShowErrorDetails] = useState(false);
@@ -408,8 +411,8 @@ Looking forward to your prompt response.`;
     setJdBody(content.body);
   };
 
-  const handleDispatchBatchJd = async () => {
-    if (targetRecipients.length === 0) {
+  const runBatchDispatch = async (recipientsList) => {
+    if (recipientsList.length === 0) {
       showToast('No recipients selected');
       return;
     }
@@ -430,8 +433,11 @@ Looking forward to your prompt response.`;
     const recruiterName = userObj?.name || 'Omkesh';
     const activeJobTitle = availableJobs.find(j => (j.id || j._id) === selectedJobId)?.title || '';
 
-    const total = targetRecipients.length;
+    const total = recipientsList.length;
     const accumulatedErrors = [];
+    let latestSentCount = 0;
+    let latestFailedCount = 0;
+    let latestNotice = '';
 
     setSendProgress({
       current: 0,
@@ -441,6 +447,8 @@ Looking forward to your prompt response.`;
       activeEmail: '',
       activeName: '',
       activeCompany: '',
+      activeChannel: '',
+      channelNotice: '',
       errors: []
     });
 
@@ -453,13 +461,14 @@ Looking forward to your prompt response.`;
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          recipients: targetRecipients,
+          recipients: recipientsList,
           subject: jdSubject,
           body: jdBody,
           recruiterEmail,
           recruiterName,
           jobId: selectedJobId,
-          jobTitle: activeJobTitle
+          jobTitle: activeJobTitle,
+          deliveryChannel
         })
       });
 
@@ -482,13 +491,16 @@ Looking forward to your prompt response.`;
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-        buffer = lines.pop(); // keep last incomplete line
+        buffer = lines.pop();
 
         for (const line of lines) {
           if (!line.trim()) continue;
           try {
             const data = JSON.parse(line);
             if (data.type === 'progress') {
+              latestSentCount = data.sentCount;
+              latestFailedCount = data.failedCount;
+              if (data.channelNotice) latestNotice = data.channelNotice;
               if (data.lastStatus === 'failed' && data.lastError) {
                 accumulatedErrors.push({
                   email: data.activeEmail,
@@ -505,6 +517,8 @@ Looking forward to your prompt response.`;
                 activeEmail: data.activeEmail,
                 activeName: data.activeName,
                 activeCompany: data.activeCompany,
+                activeChannel: data.activeChannel || '',
+                channelNotice: data.channelNotice || latestNotice,
                 errors: accumulatedErrors
               });
             } else if (data.type === 'done') {
@@ -514,7 +528,9 @@ Looking forward to your prompt response.`;
                 sentCount: data.sentCount,
                 failedCount: data.failedCount,
                 total: data.total,
-                errors: allErrors
+                errors: allErrors,
+                channelsUsed: data.channelsUsed || [],
+                channelNotice: data.channelNotice || latestNotice
               });
               if (data.sentCount === data.total) {
                 showToast(`Sent Job Description to all ${data.total} recruiters!`);
@@ -529,21 +545,33 @@ Looking forward to your prompt response.`;
       if (err.name === 'AbortError') {
         showToast('Sending stopped by user');
         setSendResult({
-          success: sendProgress.sentCount > 0,
-          sentCount: sendProgress.sentCount,
-          failedCount: sendProgress.failedCount,
+          success: latestSentCount > 0,
+          sentCount: latestSentCount,
+          failedCount: latestFailedCount,
           total,
           errors: accumulatedErrors,
+          channelNotice: latestNotice,
           isCanceled: true
         });
       } else {
-        setSendResult({ success: false, message: err.message, errors: accumulatedErrors, sentCount: 0, failedCount: total, total });
+        setSendResult({ success: false, message: err.message, errors: accumulatedErrors, sentCount: latestSentCount, failedCount: total - latestSentCount, total });
         showToast(`Error: ${err.message}`);
       }
     } finally {
       setIsSendingJd(false);
       abortControllerRef.current = null;
     }
+  };
+
+  const handleDispatchBatchJd = () => runBatchDispatch(targetRecipients);
+
+  const handleRetryFailedRecipients = () => {
+    if (!sendResult?.errors || sendResult.errors.length === 0) return;
+    const failedEmails = new Set(sendResult.errors.map(e => String(e.email || '').toLowerCase().trim()).filter(Boolean));
+    const failedTargets = targetRecipients.filter(r => failedEmails.has(String(r.email || r || '').toLowerCase().trim()));
+    const nextBatch = failedTargets.length > 0 ? failedTargets : sendResult.errors.map(e => ({ email: e.email, name: e.name || '', company: e.company || '' }));
+    setTargetRecipients(nextBatch);
+    runBatchDispatch(nextBatch);
   };
 
   const handleCancelSending = () => {
@@ -1328,6 +1356,31 @@ Looking forward to your prompt response.`;
               </div>
             )}
 
+            {/* Delivery Channel Picker */}
+            <div>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
+                SMTP Delivery Route:
+              </label>
+              <select
+                value={deliveryChannel}
+                onChange={(e) => setDeliveryChannel(e.target.value)}
+                disabled={isSendingJd}
+                style={{
+                  width: '100%',
+                  padding: '8px 12px',
+                  fontSize: '12.5px',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '6px',
+                  backgroundColor: '#F8FAFC',
+                  color: '#0F172A'
+                }}
+              >
+                <option value="auto">Smart Auto-Relay (Personal Mailbox -&gt; Auto-Switch to SmartHire Hostinger Relay if Rate-Limited)</option>
+                <option value="hostinger">SmartHire Official Relay (Recommended for 15+ Bulk Outreach · Reply-To: {accountEmail})</option>
+                <option value="personal">Personal Mailbox Only ({accountEmail})</option>
+              </select>
+            </div>
+
             {/* Subject */}
             <div>
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
@@ -1468,6 +1521,12 @@ Looking forward to your prompt response.`;
                   }} />
                 </div>
 
+                {sendProgress.channelNotice && (
+                  <div style={{ fontSize: '11.5px', color: '#0369A1', backgroundColor: '#E0F2FE', padding: '6px 10px', borderRadius: '4px' }}>
+                    {sendProgress.channelNotice}
+                  </div>
+                )}
+
                 {/* Current Recruiter Details */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: '#0C4A6E' }}>
                   <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '80%' }}>
@@ -1518,23 +1577,47 @@ Looking forward to your prompt response.`;
                     {sendResult.isCanceled && <span style={{ marginLeft: '8px', fontSize: '11px', color: '#64748B' }}>(Stopped by user)</span>}
                   </div>
                   {sendResult.errors && sendResult.errors.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowErrorDetails(prev => !prev)}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: '#0284C7',
-                        cursor: 'pointer',
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        textDecoration: 'underline'
-                      }}
-                    >
-                      {showErrorDetails ? 'Hide Error Details' : `View ${sendResult.errors.length} Failure Details`}
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                      <button
+                        type="button"
+                        onClick={handleRetryFailedRecipients}
+                        disabled={isSendingJd}
+                        style={{
+                          padding: '4px 10px',
+                          backgroundColor: '#0284C7',
+                          border: 'none',
+                          borderRadius: '4px',
+                          color: '#FFFFFF',
+                          cursor: 'pointer',
+                          fontSize: '11.5px',
+                          fontWeight: 600
+                        }}
+                      >
+                        Retry {sendResult.errors.length} Failed
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowErrorDetails(prev => !prev)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#0284C7',
+                          cursor: 'pointer',
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          textDecoration: 'underline'
+                        }}
+                      >
+                        {showErrorDetails ? 'Hide Error Details' : `View ${sendResult.errors.length} Failure Details`}
+                      </button>
+                    </div>
                   )}
                 </div>
+                {sendResult.channelNotice && (
+                  <div style={{ marginTop: '6px', fontSize: '11.5px', color: '#475569' }}>
+                    {sendResult.channelNotice}
+                  </div>
+                )}
 
                 {/* Expandable Failure Details List */}
                 {showErrorDetails && sendResult.errors && sendResult.errors.length > 0 && (

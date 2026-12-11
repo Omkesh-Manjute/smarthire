@@ -270,12 +270,16 @@ function SettingsModule() {
     const timer = setTimeout(() => controller.abort(), 14000)
 
     try {
+      const testConfigPayload = { ...emailCfg }
+      if (String(testConfigPayload.appPassword || '').includes('••••')) {
+        delete testConfigPayload.appPassword
+      }
       const res = await fetch('/api/recruiter/test-email', { 
         method: 'POST', 
         headers: { 'Content-Type': 'application/json' }, 
         body: JSON.stringify({ 
           recruiterEmail: recruiterEmailKey,
-          config: emailCfg 
+          config: testConfigPayload 
         }),
         signal: controller.signal
       })

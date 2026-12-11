@@ -3782,7 +3782,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
         })
       })
       const data = await res.json()
-      if (data.success) {
+      if (data.success && data.serverDispatched !== false) {
         setDirectMailtoUrl(data.mailtoUrl || '')
 
         const sentTime = new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
@@ -3854,18 +3854,20 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
         })
 
         if (data.serverDispatched) {
-          setEmailSuccessToast(`Email successfully sent to ${emailTo} directly from ${data.senderEmail}!`)
+          setEmailSuccessToast(
+            data.usingRelay
+              ? `Email sent to ${emailTo} via SmartHire Relay (${data.dispatchedFrom}, Reply-To: ${data.replyTo || recEmail})`
+              : `Email successfully sent to ${emailTo} directly from ${data.senderEmail}!`
+          )
         } else {
-          setEmailSuccessToast(`Email prepared from ${data.senderEmail}. Dispatching via your default mail client...`)
-          if (data.mailtoUrl) {
-            window.location.href = data.mailtoUrl
-          }
+          alert(data.message || 'SMTP delivery failed. Please check Email Settings or try again.')
         }
         setTimeout(() => {
           setEmailSuccessToast('')
         }, 5000)
       } else {
-        alert('Failed to send email: ' + (data.message || 'Unknown error'))
+        setDirectMailtoUrl(data.mailtoUrl || '')
+        alert('Failed to send email: ' + (data.message || 'SMTP delivery failed'))
       }
     } catch (err) {
       alert('Error sending email: ' + err.message)

@@ -2878,6 +2878,8 @@ ${coversheet.references}
         currentUser
       })
 
+      const u = JSON.parse(localStorage.getItem('smarthire_user') || '{}')
+      const resolvedRecruiterEmail = u.email || currentUser?.email || 'omkesh@coolsofttech.com'
       const res = await fetch('/api/recruiter/send-direct-email', {
         method: 'POST',
         headers: {
@@ -2885,18 +2887,22 @@ ${coversheet.references}
           'Authorization': `Bearer ${localStorage.getItem('smarthire_token') || ''}`
         },
         body: JSON.stringify({
+          recruiterEmail: resolvedRecruiterEmail,
           to: emailTo,
           subject: emailSubject,
+          body: payloadMessage,
           message: payloadMessage,
           html: payloadHtml
         })
       })
       const data = await res.json()
-      if (data.success) {
-        showToast(emailModalMode === 'rtr' ? `RTR Agreement successfully emailed to ${emailTo}!` : 'Submittal pack successfully emailed!')
+      if (data.success && data.serverDispatched !== false) {
+        showToast(data.usingRelay
+          ? `${emailModalMode === 'rtr' ? 'RTR Agreement' : 'Submittal pack'} sent to ${emailTo} via SmartHire Relay!`
+          : (emailModalMode === 'rtr' ? `RTR Agreement successfully emailed to ${emailTo}!` : 'Submittal pack successfully emailed!'))
         setShowEmailModal(false)
       } else {
-        alert(data.message || 'Failed to dispatch email')
+        alert(data.message || 'Failed to dispatch email via SMTP server')
       }
     } catch (err) {
       alert('Error sending email: ' + err.message)

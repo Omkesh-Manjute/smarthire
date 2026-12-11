@@ -369,14 +369,14 @@ SmartHire Recruitment Team`
         })
       })
       const data = await res.json()
-      if (data.success) {
-        setEmailSuccessToast(`Email successfully dispatched to ${emailModalTo.trim()}!`)
+      if (data.success && data.serverDispatched !== false) {
+        setEmailSuccessToast(data.message || `Email successfully dispatched to ${emailModalTo.trim()}!`)
         setTimeout(() => {
           setShowSendEmailModal(false)
           setEmailSuccessToast('')
         }, 1800)
       } else {
-        setEmailErrorToast(data.message || 'Failed to send email. Please verify configuration.')
+        setEmailErrorToast(data.message || 'Failed to send email. Please verify SMTP configuration.')
       }
     } catch (err) {
       setEmailErrorToast('Network error while dispatching email: ' + err.message)
