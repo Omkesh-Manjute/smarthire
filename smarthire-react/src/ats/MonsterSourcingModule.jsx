@@ -566,6 +566,21 @@ export default function MonsterSourcingModule({
       const rawId = String(j.id || j.jobId || j.reqId || '').replace(/^J-/, '').trim()
       if (!rawId) return
 
+      // Exclude India and InfoOrigin/StaffingOrigin requisitions (keep US direct-client requisitions only)
+      const locStr = String(j.location || '').toLowerCase()
+      const srcStr = `${j.source || ''} ${j.originalSource || ''} ${j.client || ''} ${j.customer || ''} ${j.company || ''}`.toLowerCase()
+      const isIndia =
+        String(j.country || '').toLowerCase() === 'india' ||
+        j.countryId === '76415c4c-6968-454c-aabc-36c68a9b1f06' ||
+        /\b(india|pune|delhi|new delhi|noida|gurgaon|gurugram|hyderabad|bangalore|bengaluru|mumbai|chennai|kolkata|ahmedabad|gondia|nagpur|indore|jaipur|chandigarh)\b/i.test(locStr)
+      const isInfoOrigin =
+        srcStr.includes('infoorigin') ||
+        srcStr.includes('info origin') ||
+        srcStr.includes('staffingorigin') ||
+        rawId.length === 4
+
+      if (isIndia || isInfoOrigin) return
+
       const existing = map.get(rawId) || {}
       const fullDesc = j.fullDescription || j.rawDescription || j.description || existing.description || ''
 
