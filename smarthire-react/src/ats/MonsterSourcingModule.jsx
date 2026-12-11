@@ -499,6 +499,7 @@ export default function MonsterSourcingModule({
   const [filterMaxRate, setFilterMaxRate] = useState('')
   const [useBooleanFilter, setUseBooleanFilter] = useState(true) // Apply Boolean Query directly to candidate matches
   const [isFilterCollapsed, setIsFilterCollapsed] = useState(false)
+  const [showMoreFilters, setShowMoreFilters] = useState(false)
   const [isSearchingLive, setIsSearchingLive] = useState(false)
 
   // ─── 3. Top Matches Tab State ─────────────────────────────────────────────
@@ -1239,13 +1240,13 @@ Website: https://smarthireus.com`
 
       const data = await res.json()
       if (data && data.success) {
-        setToastMessage(`✓ Outreach email delivered to ${outreachCandidate.name} (${outreachCandidate.email})!`)
+        setToastMessage(data.message || `Outreach email delivered to ${outreachCandidate.name} (${outreachCandidate.email}).`)
         setShowEmailModal(false)
       } else {
-        setToastMessage(`⚠️ ${data.error || 'SMTP delivery unavailable. Please use Copy Full Email to send.'}`)
+        setToastMessage(data.error || 'SMTP delivery failed. Please use Copy Full Message.')
       }
     } catch (err) {
-      setToastMessage('⚠️ Server error sending email. You can copy the message to clipboard.')
+      setToastMessage('Server error sending email. You can copy the message to clipboard.')
     } finally {
       setIsSendingEmail(false)
       setTimeout(() => setToastMessage(null), 4000)
@@ -1339,398 +1340,326 @@ Website: https://smarthireus.com`
         </div>
       )}
 
-      {/* ─── TOP BAR: REQUIREMENT SELECTOR (ONLY ACTIVE), SEARCH BOX & BOOLEAN ── */}
-      {/* ─── TOP BAR: REQUIREMENT SELECTOR (ONLY ACTIVE), SEARCH BOX & BOOLEAN COMMAND CENTER ── */}
+      {/* ─── CLEAN COMPACT TOP BAR: REQUISITION PICKER & SINGLE-LINE BOOLEAN ── */}
       <div style={{
         backgroundColor: '#F8FAFC',
         borderBottom: '1px solid #E2E8F0',
-        padding: '12px 20px',
+        padding: '10px 18px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 10,
+        gap: 8,
         flexShrink: 0
       }}>
-        {/* Row 1: Active Requisition Selector & Action Buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          
-          {/* Left: Requisition Search Input Box + Active Requisitions Dropdown */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 340, maxWidth: 880, flexWrap: 'nowrap' }}>
-            <span style={{ fontSize: 12, fontWeight: 800, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
-              Requirement:
-            </span>
+        {/* Row 1: Filter Toggle + Active Requisition Search/Select + View JD */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => setIsFilterCollapsed(prev => !prev)}
+            style={{
+              backgroundColor: isFilterCollapsed ? '#EFF6FF' : '#FFFFFF',
+              color: isFilterCollapsed ? '#1D4ED8' : '#334155',
+              border: `1px solid ${isFilterCollapsed ? '#93C5FD' : '#CBD5E1'}`,
+              borderRadius: 6,
+              padding: '6px 11px',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              whiteSpace: 'nowrap'
+            }}
+            title={isFilterCollapsed ? 'Show search filters' : 'Hide search filters'}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+            </svg>
+            <span>{isFilterCollapsed ? 'Show Filters' : 'Filters'}</span>
+          </button>
 
-            {/* Quick Search Box for Requisitions */}
-            <div style={{ position: 'relative', width: 200, minWidth: 160 }}>
-              <input
-                type="text"
-                value={reqSearchQuery}
-                onChange={(e) => setReqSearchQuery(e.target.value)}
-                placeholder="🔍 Search Req # / Title..."
-                style={{
-                  width: '100%',
-                  padding: '7px 26px 7px 10px',
-                  borderRadius: 6,
-                  border: '1px solid #CBD5E1',
-                  fontSize: 12.5,
-                  backgroundColor: '#FFFFFF',
-                  outline: 'none',
-                  boxSizing: 'border-box',
-                  color: '#0F172A'
-                }}
-              />
-              {reqSearchQuery && (
-                <button
-                  onClick={() => setReqSearchQuery('')}
-                  style={{
-                    position: 'absolute',
-                    right: 6,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    background: 'none',
-                    border: 'none',
-                    color: '#94A3B8',
-                    cursor: 'pointer',
-                    fontSize: 12,
-                    padding: 2
-                  }}
-                  title="Clear search"
-                >
-                  ✕
-                </button>
-              )}
+          <div style={{ position: 'relative', width: 185, minWidth: 150 }}>
+            <div style={{ position: 'absolute', left: 9, top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', display: 'flex', pointerEvents: 'none' }}>
+              <IconSearch size={13} color="#94A3B8" />
             </div>
-
-            {/* Dropdown containing ONLY ACTIVE / OPEN Requisitions (Chronologically Descending - Newest on Top!) */}
-            <div style={{ position: 'relative', flex: 1, minWidth: 260 }}>
-              <select
-                value={selectedJobId}
-                onChange={(e) => {
-                  const target = activeRequisitions.find(j => String(j.id) === String(e.target.value))
-                  if (target) handleSelectRequisition(target)
-                }}
-                style={{
-                  width: '100%',
-                  padding: '7px 12px',
-                  borderRadius: 6,
-                  border: '1px solid #CBD5E1',
-                  backgroundColor: '#FFFFFF',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                  color: '#0F172A',
-                  cursor: 'pointer',
-                  outline: 'none'
-                }}
-              >
-                <option value="">
-                  {filteredActiveRequisitions.length === activeRequisitions.length
-                    ? `— Select from ${activeRequisitions.length} Active Requisitions —`
-                    : `— ${filteredActiveRequisitions.length} Matching Active Requisitions —`}
-                </option>
-                {filteredActiveRequisitions.map(j => (
-                  <option key={j.id} value={j.id}>
-                    #{j.id} — {j.title} ({j.client || 'Client'} • {j.location || 'Remote'})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* 📄 View Full Job Description Button */}
-            <button
-              onClick={() => setShowJdModal(true)}
-              disabled={!currentJob}
-              style={{
-                backgroundColor: showJdModal ? '#EFF6FF' : '#FFFFFF',
-                color: '#1E40AF',
-                border: '1px solid #BFDBFE',
-                borderRadius: 6,
-                padding: '7px 12px',
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: currentJob ? 'pointer' : 'not-allowed',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                whiteSpace: 'nowrap',
-                transition: 'all 0.15s ease'
-              }}
-              title="View Complete Job Description & Scope"
-            >
-              <IconFileText size={13} color="#1E40AF" />
-              <span>View Full JD</span>
-            </button>
-          </div>
-
-          {/* Right Action: Copy Boolean Query Button */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              onClick={handleCopyBoolean}
-              disabled={!activeBooleanQuery}
-              style={{
-                backgroundColor: copiedQueryFeedback ? '#ECFDF5' : '#FFFFFF',
-                color: copiedQueryFeedback ? '#047857' : '#1E293B',
-                border: `1px solid ${copiedQueryFeedback ? '#A7F3D0' : '#CBD5E1'}`,
-                borderRadius: 6,
-                padding: '6px 14px',
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: activeBooleanQuery ? 'pointer' : 'not-allowed',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                transition: 'all 0.15s ease'
-              }}
-              title="Copy active Boolean Search String to clipboard"
-            >
-              {copiedQueryFeedback ? <IconCheck size={13} color="#047857" /> : <IconCopy size={13} />}
-              <span>{copiedQueryFeedback ? 'Copied Boolean ✓' : '📋 Copy Boolean'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Row 2: Prominent Interactive Boolean Search Console (Recruiter Command Bar) */}
-        <div style={{
-          backgroundColor: '#FFFFFF',
-          border: '1px solid #CBD5E1',
-          borderRadius: 8,
-          padding: '10px 14px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-          boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
-        }}>
-          {/* Boolean Top Bar with Live Badge & Quick Operator Inserts */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 11.5, fontWeight: 800, color: '#1E293B', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'flex', alignItems: 'center', gap: 5 }}>
-                <span style={{ width: 8, height: 8, borderRadius: '50%', background: useBooleanFilter && activeBooleanQuery.trim() ? '#10B981' : '#94A3B8' }} />
-                Boolean Search Query
-              </span>
-              <span style={{
-                fontSize: 10.5,
-                fontWeight: 700,
-                color: useBooleanFilter && activeBooleanQuery.trim() ? '#047857' : '#64748B',
-                background: useBooleanFilter && activeBooleanQuery.trim() ? '#ECFDF5' : '#F1F5F9',
-                border: `1px solid ${useBooleanFilter && activeBooleanQuery.trim() ? '#A7F3D0' : '#E2E8F0'}`,
-                padding: '2px 8px',
-                borderRadius: 10
-              }}>
-                {useBooleanFilter && activeBooleanQuery.trim() ? 'Filtering Candidates Live' : 'Query Inactive'}
-              </span>
-            </div>
-
-            {/* Quick Syntax Operators */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, fontWeight: 600, color: '#64748B', marginRight: 2 }}>Insert:</span>
-              {[
-                { label: '+ AND', value: 'AND' },
-                { label: '+ OR', value: 'OR' },
-                { label: '+ NOT', value: 'NOT' },
-                { label: '( ... )', value: '( )' },
-                { label: '" ... "', value: '("...")' }
-              ].map(op => (
-                <button
-                  key={op.label}
-                  type="button"
-                  onClick={() => insertBooleanOperator(op.value)}
-                  style={{
-                    backgroundColor: '#F1F5F9',
-                    color: '#334155',
-                    border: '1px solid #CBD5E1',
-                    borderRadius: 4,
-                    padding: '2px 7px',
-                    fontSize: 11,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    transition: 'all 0.1s'
-                  }}
-                  onMouseOver={(e) => { e.currentTarget.style.backgroundColor = '#E2E8F0'; }}
-                  onMouseOut={(e) => { e.currentTarget.style.backgroundColor = '#F1F5F9'; }}
-                >
-                  {op.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Interactive Monospace Boolean Query Textarea */}
-          <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-            <textarea
-              rows={2}
-              value={activeBooleanQuery}
-              onChange={(e) => setActiveBooleanQuery(e.target.value)}
-              placeholder='e.g. ("Business Analyst" OR "BA") AND ("MS Excel" OR "SharePoint") AND NOT "Intern"'
+            <input
+              type="text"
+              value={reqSearchQuery}
+              onChange={(e) => setReqSearchQuery(e.target.value)}
+              placeholder="Filter Req # / Title"
               style={{
                 width: '100%',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                padding: '6px 24px 6px 28px',
+                borderRadius: 6,
+                border: '1px solid #CBD5E1',
+                fontSize: 12.5,
+                backgroundColor: '#FFFFFF',
+                outline: 'none',
+                boxSizing: 'border-box',
+                color: '#0F172A'
+              }}
+            />
+            {reqSearchQuery && (
+              <button
+                type="button"
+                onClick={() => setReqSearchQuery('')}
+                style={{
+                  position: 'absolute',
+                  right: 6,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  background: 'none',
+                  border: 'none',
+                  color: '#94A3B8',
+                  cursor: 'pointer',
+                  fontSize: 11,
+                  padding: 2
+                }}
+                title="Clear search"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <select
+              value={selectedJobId}
+              onChange={(e) => {
+                const target = activeRequisitions.find(j => String(j.id) === String(e.target.value))
+                if (target) handleSelectRequisition(target)
+              }}
+              style={{
+                width: '100%',
+                padding: '6px 10px',
+                borderRadius: 6,
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#FFFFFF',
                 fontSize: 12.5,
                 fontWeight: 600,
                 color: '#0F172A',
-                backgroundColor: '#F8FAFC',
-                border: '1px solid #CBD5E1',
-                borderRadius: 6,
-                padding: '8px 12px',
-                outline: 'none',
-                boxSizing: 'border-box',
-                resize: 'none',
-                lineHeight: 1.45
+                cursor: 'pointer',
+                outline: 'none'
               }}
-              onFocus={(e) => { e.target.style.borderColor = '#2563EB'; e.target.style.backgroundColor = '#FFFFFF'; }}
-              onBlur={(e) => { e.target.style.borderColor = '#CBD5E1'; e.target.style.backgroundColor = '#F8FAFC'; }}
-            />
+            >
+              <option value="">
+                {filteredActiveRequisitions.length === activeRequisitions.length
+                  ? `Select Active Requisition (${activeRequisitions.length})`
+                  : `${filteredActiveRequisitions.length} Matching Requisitions`}
+              </option>
+              {filteredActiveRequisitions.map(j => (
+                <option key={j.id} value={j.id}>
+                  #{j.id} — {j.title} ({j.client || 'Client'} · {j.location || 'Remote'})
+                </option>
+              ))}
+            </select>
           </div>
 
-          {/* Bottom Bar: 3 Boolean Variants + Filter Toggle + Action Buttons */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, paddingTop: 2 }}>
-            
-            {/* 3 Clickable Boolean Search Variants */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, fontWeight: 700, color: '#64748B', whiteSpace: 'nowrap' }}>
-                Variants:
-              </span>
-              {activeBooleanVariants.map(v => {
+          <button
+            type="button"
+            onClick={() => setShowJdModal(true)}
+            disabled={!currentJob}
+            style={{
+              backgroundColor: showJdModal ? '#EFF6FF' : '#FFFFFF',
+              color: '#1D4ED8',
+              border: '1px solid #BFDBFE',
+              borderRadius: 6,
+              padding: '6px 12px',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: currentJob ? 'pointer' : 'not-allowed',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              whiteSpace: 'nowrap'
+            }}
+            title="View Complete Job Description"
+          >
+            <IconFileText size={13} color="#1D4ED8" />
+            <span>View JD</span>
+          </button>
+        </div>
+
+        {/* Row 2: Slim Single-Line Boolean Search Bar */}
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          backgroundColor: '#FFFFFF',
+          border: '1px solid #CBD5E1',
+          borderRadius: 6,
+          padding: '4px 8px'
+        }}>
+          <button
+            type="button"
+            onClick={() => setUseBooleanFilter(prev => !prev)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '3px 8px',
+              borderRadius: 4,
+              border: `1px solid ${useBooleanFilter && activeBooleanQuery.trim() ? '#A7F3D0' : '#E2E8F0'}`,
+              backgroundColor: useBooleanFilter && activeBooleanQuery.trim() ? '#ECFDF5' : '#F8FAFC',
+              color: useBooleanFilter && activeBooleanQuery.trim() ? '#047857' : '#64748B',
+              fontSize: 11,
+              fontWeight: 700,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0
+            }}
+            title="Toggle live Boolean filtering"
+          >
+            <span style={{ width: 6, height: 6, borderRadius: '50%', background: useBooleanFilter && activeBooleanQuery.trim() ? '#10B981' : '#94A3B8' }} />
+            <span>Boolean</span>
+          </button>
+
+          <input
+            type="text"
+            value={activeBooleanQuery}
+            onChange={(e) => setActiveBooleanQuery(e.target.value)}
+            placeholder='Boolean query, e.g. ("Java" OR "Spring") AND "AWS"'
+            style={{
+              flex: 1,
+              minWidth: 0,
+              border: 'none',
+              outline: 'none',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+              fontSize: 12,
+              fontWeight: 500,
+              color: '#0F172A',
+              backgroundColor: 'transparent',
+              padding: '4px 2px'
+            }}
+          />
+
+          {activeBooleanVariants.length > 0 && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+              {activeBooleanVariants.map((v, idx) => {
                 const isSelected = selectedVariantId === v.id
                 return (
                   <button
                     key={v.id}
+                    type="button"
                     onClick={() => handleSwitchVariant(v)}
                     style={{
-                      backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF',
-                      color: isSelected ? '#1E40AF' : '#475569',
+                      backgroundColor: isSelected ? '#EFF6FF' : '#F8FAFC',
+                      color: isSelected ? '#1D4ED8' : '#64748B',
                       border: `1px solid ${isSelected ? '#93C5FD' : '#E2E8F0'}`,
                       borderRadius: 4,
-                      padding: '3px 8px',
+                      padding: '2px 7px',
                       fontSize: 11,
                       fontWeight: isSelected ? 700 : 500,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4
+                      cursor: 'pointer'
                     }}
                     title={v.query}
                   >
-                    <span>{v.name.split(':')[0]}</span>
-                    {isSelected && <span style={{ fontSize: 10, color: '#2563EB', fontWeight: 800 }}>• Active</span>}
+                    V{idx + 1}
                   </button>
                 )
               })}
             </div>
+          )}
 
-            {/* Right: Apply Toggle & Controls */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11.5, fontWeight: 600, color: '#334155' }}>
-                <input
-                  type="checkbox"
-                  checked={useBooleanFilter}
-                  onChange={(e) => setUseBooleanFilter(e.target.checked)}
-                  style={{ accentColor: '#2563EB', cursor: 'pointer' }}
-                />
-                <span>Filter Candidates with Boolean</span>
-              </label>
+          {activeBooleanQuery && (
+            <button
+              type="button"
+              onClick={() => setActiveBooleanQuery('')}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#94A3B8',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                padding: '2px 5px',
+                whiteSpace: 'nowrap'
+              }}
+              title="Clear Boolean query"
+            >
+              Clear
+            </button>
+          )}
 
-              <button
-                type="button"
-                onClick={handleResetBooleanFromJob}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#2563EB',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  padding: '2px 4px'
-                }}
-                title="Reset Boolean query to current requisition"
-              >
-                Reset
-              </button>
+          <button
+            type="button"
+            onClick={handleResetBooleanFromJob}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#2563EB',
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: 'pointer',
+              padding: '2px 5px',
+              whiteSpace: 'nowrap'
+            }}
+            title="Reset Boolean query from requisition"
+          >
+            Reset
+          </button>
 
-              {activeBooleanQuery && (
-                <button
-                  type="button"
-                  onClick={() => setActiveBooleanQuery('')}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#94A3B8',
-                    fontSize: 11.5,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    padding: '2px 4px'
-                  }}
-                  title="Clear Boolean query"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={handleCopyBoolean}
+            disabled={!activeBooleanQuery}
+            style={{
+              backgroundColor: copiedQueryFeedback ? '#ECFDF5' : '#F8FAFC',
+              color: copiedQueryFeedback ? '#047857' : '#334155',
+              border: `1px solid ${copiedQueryFeedback ? '#A7F3D0' : '#CBD5E1'}`,
+              borderRadius: 4,
+              padding: '4px 9px',
+              fontSize: 11,
+              fontWeight: 600,
+              cursor: activeBooleanQuery ? 'pointer' : 'not-allowed',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              whiteSpace: 'nowrap',
+              flexShrink: 0
+            }}
+            title="Copy Boolean string"
+          >
+            {copiedQueryFeedback ? <IconCheck size={12} color="#047857" /> : <IconCopy size={12} />}
+            <span>{copiedQueryFeedback ? 'Copied' : 'Copy'}</span>
+          </button>
         </div>
       </div>
 
-      {/* ─── AUTHENTIC MONSTER 3-COLUMN WORKSPACE ─────────────────────────────── */}
-      <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      {/* ─── CLEAN 3-COLUMN SOURCING WORKSPACE (NO RIGHT-EDGE CLIPPING) ─── */}
+      <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
 
-        {/* ─── COLUMN 1: LEFT FILTER ACCORDION (280px) ─────────────────────── */}
+        {/* ─── COLUMN 1: STREAMLINED FILTER SIDEBAR (235px) ───────────────── */}
         {!isFilterCollapsed && (
           <div style={{
-            width: 280,
-            minWidth: 280,
+            width: 235,
+            minWidth: 225,
+            flexShrink: 0,
             borderRight: '1px solid #E2E8F0',
             backgroundColor: '#FFFFFF',
             display: 'flex',
             flexDirection: 'column',
             overflowY: 'auto',
-            padding: '14px 16px 24px 16px',
-            boxSizing: 'border-box'
+            padding: '12px 14px 20px 14px',
+            boxSizing: 'border-box',
+            gap: 12
           }}>
-            {/* Header with Collapse */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                Search Criteria
-              </span>
-              <button
-                onClick={() => setIsFilterCollapsed(true)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  fontSize: 12,
-                  color: '#64748B',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4
-                }}
-              >
-                <span>Collapse</span> ⇤
-              </button>
-            </div>
-
-            {/* Filter 1: Job Title & Title Match Options */}
-            <div style={{ marginBottom: 18, borderBottom: '1px solid #F1F5F9', paddingBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: '#0F172A' }}>Job Title</label>
-                {currentJob && (
-                  <button
-                    onClick={() => setShowJdModal(true)}
-                    style={{ background: 'none', border: 'none', color: '#2563EB', fontSize: 11, fontWeight: 600, cursor: 'pointer', padding: 0 }}
-                  >
-                    View JD ↗
-                  </button>
-                )}
-              </div>
-              <div style={{ position: 'relative', marginBottom: 8 }}>
+            {/* Job Title + Mode */}
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 5 }}>
+                Job Title
+              </label>
+              <div style={{ position: 'relative', marginBottom: 6 }}>
                 <input
                   type="text"
                   value={filterTitle}
                   onChange={(e) => setFilterTitle(e.target.value)}
-                  placeholder="e.g. Business Analyst"
+                  placeholder="e.g. .NET Developer"
                   style={{
                     width: '100%',
-                    padding: '8px 10px',
-                    borderRadius: 4,
+                    padding: '6px 24px 6px 8px',
+                    borderRadius: 5,
                     border: '1px solid #CBD5E1',
-                    fontSize: 12.5,
+                    fontSize: 12,
                     boxSizing: 'border-box',
                     outline: 'none',
                     color: '#0F172A'
@@ -1738,19 +1667,18 @@ Website: https://smarthireus.com`
                 />
                 {filterTitle && (
                   <button
+                    type="button"
                     onClick={() => setFilterTitle('')}
-                    style={{ position: 'absolute', right: 8, top: 8, background: 'none', border: 'none', color: '#94A3B8', cursor: 'pointer', fontSize: 12 }}
+                    style={{ position: 'absolute', right: 6, top: 6, background: 'none', border: 'none', color: '#94A3B8', cursor: 'pointer', fontSize: 11 }}
                   >
                     ✕
                   </button>
                 )}
               </div>
-
-              {/* Title Match Mode Selector */}
-              <div style={{ display: 'flex', gap: 4, marginBottom: 8 }}>
+              <div style={{ display: 'flex', gap: 3 }}>
                 {[
-                  { id: 'any', label: 'Any Title' },
-                  { id: 'current', label: 'Current Only' },
+                  { id: 'any', label: 'Any' },
+                  { id: 'current', label: 'Current' },
                   { id: 'exact', label: 'Exact' }
                 ].map(m => (
                   <button
@@ -1759,10 +1687,10 @@ Website: https://smarthireus.com`
                     onClick={() => setFilterTitleMatchMode(m.id)}
                     style={{
                       flex: 1,
-                      padding: '4px 2px',
-                      fontSize: 10.5,
+                      padding: '3px 2px',
+                      fontSize: 11,
                       fontWeight: filterTitleMatchMode === m.id ? 700 : 500,
-                      color: filterTitleMatchMode === m.id ? '#1D4ED8' : '#475569',
+                      color: filterTitleMatchMode === m.id ? '#1D4ED8' : '#64748B',
                       backgroundColor: filterTitleMatchMode === m.id ? '#EFF6FF' : '#F8FAFC',
                       border: `1px solid ${filterTitleMatchMode === m.id ? '#93C5FD' : '#E2E8F0'}`,
                       borderRadius: 4,
@@ -1773,178 +1701,53 @@ Website: https://smarthireus.com`
                   </button>
                 ))}
               </div>
-
-              {/* Exclude Titles (NOT Title) */}
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 600, color: '#64748B', display: 'block', marginBottom: 4 }}>
-                  Exclude Titles (NOT Title)
-                </label>
-                <input
-                  type="text"
-                  value={filterExcludeTitles}
-                  onChange={(e) => setFilterExcludeTitles(e.target.value)}
-                  placeholder="e.g. Intern, Junior, Entry Level"
-                  style={{
-                    width: '100%',
-                    padding: '6px 8px',
-                    borderRadius: 4,
-                    border: '1px solid #CBD5E1',
-                    fontSize: 11.5,
-                    boxSizing: 'border-box',
-                    outline: 'none',
-                    color: '#334155'
-                  }}
-                />
-              </div>
             </div>
 
-            {/* Filter 2: Skills & Keywords (3-Tier: Must-Have, Any, Exclude) */}
-            <div style={{ marginBottom: 18, borderBottom: '1px solid #F1F5F9', paddingBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: '#0F172A' }}>Skills & Keywords</label>
-              </div>
-
-              {/* Must-Have (AND) */}
-              <div style={{ marginBottom: 8 }}>
-                <label style={{ fontSize: 11, fontWeight: 700, color: '#166534', display: 'block', marginBottom: 3 }}>
-                  Must-Have Skills (AND Mandatory)
-                </label>
-                <input
-                  type="text"
-                  value={filterMustSkills}
-                  onChange={(e) => setFilterMustSkills(e.target.value)}
-                  placeholder="e.g. Python, LIMS"
-                  style={{
-                    width: '100%',
-                    padding: '6px 8px',
-                    borderRadius: 4,
-                    border: '1px solid #86EFAC',
-                    backgroundColor: '#F0FDF4',
-                    fontSize: 12,
-                    boxSizing: 'border-box',
-                    outline: 'none',
-                    color: '#14532D'
-                  }}
-                />
-              </div>
-
-              {/* Any of These (OR / Preferred) */}
-              <div style={{ marginBottom: 8 }}>
-                <label style={{ fontSize: 11, fontWeight: 600, color: '#475569', display: 'block', marginBottom: 3 }}>
-                  Any of These Skills (OR / Preferred)
-                </label>
-                <input
-                  type="text"
-                  value={filterSkills}
-                  onChange={(e) => setFilterSkills(e.target.value)}
-                  placeholder="e.g. Excel, EPA, Agile"
-                  style={{
-                    width: '100%',
-                    padding: '6px 8px',
-                    borderRadius: 4,
-                    border: '1px solid #CBD5E1',
-                    fontSize: 12,
-                    boxSizing: 'border-box',
-                    outline: 'none',
-                    color: '#334155'
-                  }}
-                />
-              </div>
-
-              {/* Exclude Keywords (NOT) */}
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 600, color: '#991B1B', display: 'block', marginBottom: 3 }}>
-                  Exclude Keywords (NOT)
-                </label>
-                <input
-                  type="text"
-                  value={filterExcludeSkills}
-                  onChange={(e) => setFilterExcludeSkills(e.target.value)}
-                  placeholder="e.g. Java, PHP, ColdFusion"
-                  style={{
-                    width: '100%',
-                    padding: '6px 8px',
-                    borderRadius: 4,
-                    border: '1px solid #FECACA',
-                    backgroundColor: '#FEF2F2',
-                    fontSize: 11.5,
-                    boxSizing: 'border-box',
-                    outline: 'none',
-                    color: '#7F1D1D'
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Filter 3: Experience Level */}
-            <div style={{ marginBottom: 18, borderBottom: '1px solid #F1F5F9', paddingBottom: 14 }}>
-              <label style={{ fontSize: 13, fontWeight: 700, color: '#0F172A', display: 'block', marginBottom: 6 }}>
-                Experience Level
+            {/* Skills */}
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 5 }}>
+                Skills / Keywords
               </label>
-              <select
-                value={filterExpRange}
-                onChange={(e) => setFilterExpRange(e.target.value)}
+              <input
+                type="text"
+                value={filterSkills}
+                onChange={(e) => setFilterSkills(e.target.value)}
+                placeholder="e.g. C#, SQL, Azure"
                 style={{
                   width: '100%',
-                  padding: '7px 10px',
-                  borderRadius: 4,
+                  padding: '6px 8px',
+                  borderRadius: 5,
                   border: '1px solid #CBD5E1',
                   fontSize: 12,
                   boxSizing: 'border-box',
-                  backgroundColor: '#FFFFFF',
-                  color: '#334155'
+                  outline: 'none',
+                  color: '#0F172A'
                 }}
-              >
-                <option value="all">All Experience Levels</option>
-                <option value="1-3">1 - 3 Years (Junior / Entry)</option>
-                <option value="4-7">4 - 7 Years (Mid-Level)</option>
-                <option value="8-10">8 - 10 Years (Senior)</option>
-                <option value="11+">11+ Years (Lead / Architect)</option>
-              </select>
+              />
             </div>
 
-            {/* Filter 4: Location & Distance */}
-            <div style={{ marginBottom: 18, borderBottom: '1px solid #F1F5F9', paddingBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: '#0F172A' }}>Location & Distance</label>
-              </div>
+            {/* Location */}
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 5 }}>
+                Location
+              </label>
               <input
                 type="text"
                 value={filterLocation}
                 onChange={(e) => setFilterLocation(e.target.value)}
-                placeholder="e.g. Indianapolis, IN or Remote"
+                placeholder="City, State or Remote"
                 style={{
                   width: '100%',
-                  padding: '8px 10px',
-                  borderRadius: 4,
-                  border: '1px solid #CBD5E1',
-                  fontSize: 12.5,
-                  boxSizing: 'border-box',
-                  outline: 'none',
-                  marginBottom: 8
-                }}
-              />
-              <select
-                value={filterRadius}
-                onChange={(e) => setFilterRadius(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '7px 10px',
-                  borderRadius: 4,
+                  padding: '6px 8px',
+                  borderRadius: 5,
                   border: '1px solid #CBD5E1',
                   fontSize: 12,
                   boxSizing: 'border-box',
-                  backgroundColor: '#FFFFFF',
-                  color: '#334155',
-                  marginBottom: 8
+                  outline: 'none',
+                  marginBottom: 6,
+                  color: '#0F172A'
                 }}
-              >
-                <option value="15 miles">15 miles</option>
-                <option value="30 miles">30 miles</option>
-                <option value="50 miles">50 miles</option>
-                <option value="100 miles">100 miles</option>
-                <option value="Remote / Any">Remote / Any Distance</option>
-              </select>
+              />
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#475569', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -1952,69 +1755,85 @@ Website: https://smarthireus.com`
                   onChange={(e) => setFilterRelocation(e.target.checked)}
                   style={{ accentColor: '#2563EB', cursor: 'pointer' }}
                 />
-                <span>Include candidates open to Relocation</span>
+                <span>Open to Relocation</span>
               </label>
             </div>
 
-            {/* Filter 5: Intake Source / Channel */}
-            <div style={{ marginBottom: 18, borderBottom: '1px solid #F1F5F9', paddingBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: '#0F172A' }}>
-                  Candidate Source / Channel
-                </label>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5 }}>
-                {[
-                  { id: 'all', label: 'All Database Sources' },
-                  { id: 'careers_portal', label: 'Job Site Applications (Web)' },
-                  { id: 'mobile_app', label: 'Mobile App Submissions' },
-                  { id: 'email_inbox', label: 'Inbound Email / Inbox' },
-                  { id: 'monster_search', label: 'Monster & Dice Sourced' },
-                  { id: 'vendor_bench', label: 'Vendor Bench Hotlists' },
-                  { id: 'manual_entry', label: 'Manual Entries' },
-                ].map(srcItem => (
-                  <label
-                    key={srcItem.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      cursor: 'pointer',
-                      color: filterSource === srcItem.id ? '#2563EB' : '#334155',
-                      fontWeight: filterSource === srcItem.id ? 700 : 400
-                    }}
-                  >
-                    <input
-                      type="radio"
-                      name="source_radio"
-                      checked={filterSource === srcItem.id}
-                      onChange={() => setFilterSource(srcItem.id)}
-                      style={{ accentColor: '#2563EB', cursor: 'pointer' }}
-                    />
-                    <span>{srcItem.label}</span>
-                  </label>
-                ))}
-              </div>
+            {/* Experience Level */}
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 5 }}>
+                Experience
+              </label>
+              <select
+                value={filterExpRange}
+                onChange={(e) => setFilterExpRange(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '6px 8px',
+                  borderRadius: 5,
+                  border: '1px solid #CBD5E1',
+                  fontSize: 12,
+                  boxSizing: 'border-box',
+                  backgroundColor: '#FFFFFF',
+                  color: '#334155'
+                }}
+              >
+                <option value="all">Any Experience</option>
+                <option value="1-3">1 – 3 Years</option>
+                <option value="4-7">4 – 7 Years</option>
+                <option value="8-10">8 – 10 Years</option>
+                <option value="11+">11+ Years</option>
+              </select>
             </div>
 
-            {/* Filter 6: Citizenship / Visa Status */}
-            <div style={{ marginBottom: 18, borderBottom: '1px solid #F1F5F9', paddingBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                <label style={{ fontSize: 13, fontWeight: 700, color: '#0F172A' }}>Citizenship / Visa</label>
-              </div>
+            {/* Source Channel Dropdown (replaces 7-line radio stack) */}
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 5 }}>
+                Source
+              </label>
+              <select
+                value={filterSource}
+                onChange={(e) => setFilterSource(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '6px 8px',
+                  borderRadius: 5,
+                  border: '1px solid #CBD5E1',
+                  fontSize: 12,
+                  boxSizing: 'border-box',
+                  backgroundColor: '#FFFFFF',
+                  color: '#334155'
+                }}
+              >
+                <option value="all">All Database Sources</option>
+                <option value="careers_portal">Job Site Applications</option>
+                <option value="email_inbox">Inbound Email</option>
+                <option value="monster_search">Monster &amp; Dice Sourced</option>
+                <option value="vendor_bench">Vendor Bench Hotlists</option>
+                <option value="manual_entry">Manual Entries</option>
+              </select>
+            </div>
+
+            {/* Work Authorization / Visa */}
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 5 }}>
+                Work Authorization
+              </label>
               <select
                 value={filterVisa}
                 onChange={(e) => setFilterVisa(e.target.value)}
                 style={{
                   width: '100%',
-                  padding: '7px 10px',
-                  borderRadius: 4,
+                  padding: '6px 8px',
+                  borderRadius: 5,
                   border: '1px solid #CBD5E1',
                   fontSize: 12,
-                  boxSizing: 'border-box'
+                  boxSizing: 'border-box',
+                  backgroundColor: '#FFFFFF',
+                  color: '#334155'
                 }}
               >
-                <option value="all">Any Work Authorization</option>
+                <option value="all">Any Visa Status</option>
                 <option value="US Citizen">US Citizen</option>
                 <option value="Green Card">Green Card</option>
                 <option value="H-1B">H-1B</option>
@@ -2024,29 +1843,80 @@ Website: https://smarthireus.com`
               </select>
             </div>
 
-            {/* Filter 7: Target Max Rate ($/hr) */}
-            <div style={{ marginBottom: 18, borderBottom: '1px solid #F1F5F9', paddingBottom: 14 }}>
-              <label style={{ fontSize: 13, fontWeight: 700, color: '#0F172A', display: 'block', marginBottom: 6 }}>
-                Max Bill / Pay Rate ($/hr)
-              </label>
-              <input
-                type="text"
-                value={filterMaxRate}
-                onChange={(e) => setFilterMaxRate(e.target.value)}
-                placeholder="e.g. $80/hr"
+            {/* Optional Advanced Filters Disclosure */}
+            <div style={{ borderTop: '1px solid #F1F5F9', paddingTop: 8 }}>
+              <button
+                type="button"
+                onClick={() => setShowMoreFilters(prev => !prev)}
                 style={{
-                  width: '100%',
-                  padding: '7px 10px',
-                  borderRadius: 4,
-                  border: '1px solid #CBD5E1',
-                  fontSize: 12,
-                  boxSizing: 'border-box'
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  color: '#2563EB',
+                  cursor: 'pointer'
                 }}
-              />
+              >
+                {showMoreFilters ? 'Hide Advanced Filters −' : 'More Filters (Must / Exclude / Rate) +'}
+              </button>
+
+              {showMoreFilters && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 600, color: '#475569', display: 'block', marginBottom: 3 }}>
+                      Must-Have Skills (AND)
+                    </label>
+                    <input
+                      type="text"
+                      value={filterMustSkills}
+                      onChange={(e) => setFilterMustSkills(e.target.value)}
+                      placeholder="e.g. .NET Core, Azure"
+                      style={{ width: '100%', padding: '5px 8px', borderRadius: 4, border: '1px solid #CBD5E1', fontSize: 11.5, boxSizing: 'border-box' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 600, color: '#475569', display: 'block', marginBottom: 3 }}>
+                      Exclude Titles
+                    </label>
+                    <input
+                      type="text"
+                      value={filterExcludeTitles}
+                      onChange={(e) => setFilterExcludeTitles(e.target.value)}
+                      placeholder="e.g. Intern, Junior"
+                      style={{ width: '100%', padding: '5px 8px', borderRadius: 4, border: '1px solid #CBD5E1', fontSize: 11.5, boxSizing: 'border-box' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 600, color: '#475569', display: 'block', marginBottom: 3 }}>
+                      Exclude Keywords
+                    </label>
+                    <input
+                      type="text"
+                      value={filterExcludeSkills}
+                      onChange={(e) => setFilterExcludeSkills(e.target.value)}
+                      placeholder="e.g. PHP, ColdFusion"
+                      style={{ width: '100%', padding: '5px 8px', borderRadius: 4, border: '1px solid #CBD5E1', fontSize: 11.5, boxSizing: 'border-box' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 600, color: '#475569', display: 'block', marginBottom: 3 }}>
+                      Max Rate ($/hr)
+                    </label>
+                    <input
+                      type="text"
+                      value={filterMaxRate}
+                      onChange={(e) => setFilterMaxRate(e.target.value)}
+                      placeholder="e.g. 85"
+                      style={{ width: '100%', padding: '5px 8px', borderRadius: 4, border: '1px solid #CBD5E1', fontSize: 11.5, boxSizing: 'border-box' }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Filter Action Buttons (CLEAR ALL & UPDATE) */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 10 }}>
+            {/* Footer Reset & Apply */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4 }}>
               <button
                 type="button"
                 onClick={() => {
@@ -2068,79 +1938,52 @@ Website: https://smarthireus.com`
                 style={{
                   background: 'none',
                   border: 'none',
-                  color: '#2563EB',
+                  color: '#64748B',
                   fontSize: 12,
-                  fontWeight: 700,
+                  fontWeight: 600,
                   cursor: 'pointer',
-                  padding: '6px 0',
-                  textTransform: 'uppercase'
+                  padding: '4px 0'
                 }}
               >
-                CLEAR ALL
+                Reset All
               </button>
               <button
                 type="button"
                 onClick={handleTriggerSearch}
                 style={{
-                  backgroundColor: isSearchingLive ? '#1D4ED8' : '#2563EB',
+                  backgroundColor: '#2563EB',
                   color: '#FFFFFF',
                   border: 'none',
                   borderRadius: 6,
-                  padding: '8px 18px',
+                  padding: '6px 14px',
                   fontSize: 12,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                  boxShadow: '0 2px 4px rgba(37, 99, 235, 0.25)',
-                  transition: 'background-color 0.15s ease'
+                  fontWeight: 600,
+                  cursor: 'pointer'
                 }}
               >
-                {isSearchingLive ? 'SEARCHING...' : 'APPLY FILTERS'}
+                {isSearchingLive ? 'Searching...' : 'Apply'}
               </button>
             </div>
           </div>
         )}
 
-        {/* ─── COLUMN 2: MIDDLE CANDIDATE MATCHES LIST (360px) ──────────────── */}
+        {/* ─── COLUMN 2: CLEAN CANDIDATE MATCHES LIST (305px) ─────────────── */}
         <div style={{
-          width: 360,
-          minWidth: 340,
+          width: 305,
+          minWidth: 285,
+          flexShrink: 0,
           borderRight: '1px solid #E2E8F0',
           backgroundColor: '#F8FAFC',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden'
         }}>
-          {/* Uncollapse button if left collapsed */}
-          {isFilterCollapsed && (
-            <div style={{ padding: '8px 12px', borderBottom: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
-              <button
-                onClick={() => setIsFilterCollapsed(false)}
-                style={{
-                  background: 'none',
-                  border: '1px solid #CBD5E1',
-                  borderRadius: 4,
-                  padding: '4px 8px',
-                  fontSize: 11,
-                  color: '#2563EB',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4
-                }}
-              >
-                ⇥ <span>Show Search Criteria</span>
-              </button>
-            </div>
-          )}
-
           {/* Tabs: Matches | Favorites | Skipped */}
           <div style={{
             display: 'flex',
             borderBottom: '1px solid #E2E8F0',
             backgroundColor: '#FFFFFF',
-            padding: '0 12px',
+            padding: '0 10px',
             flexShrink: 0
           }}>
             <button
@@ -2149,8 +1992,8 @@ Website: https://smarthireus.com`
                 background: 'none',
                 border: 'none',
                 borderBottom: activeTab === 'matches' ? '2px solid #2563EB' : '2px solid transparent',
-                padding: '12px 14px',
-                fontSize: 13,
+                padding: '10px 10px',
+                fontSize: 12.5,
                 fontWeight: activeTab === 'matches' ? 700 : 500,
                 color: activeTab === 'matches' ? '#2563EB' : '#64748B',
                 cursor: 'pointer'
@@ -2164,8 +2007,8 @@ Website: https://smarthireus.com`
                 background: 'none',
                 border: 'none',
                 borderBottom: activeTab === 'favorites' ? '2px solid #2563EB' : '2px solid transparent',
-                padding: '12px 14px',
-                fontSize: 13,
+                padding: '10px 10px',
+                fontSize: 12.5,
                 fontWeight: activeTab === 'favorites' ? 700 : 500,
                 color: activeTab === 'favorites' ? '#2563EB' : '#64748B',
                 cursor: 'pointer'
@@ -2179,8 +2022,8 @@ Website: https://smarthireus.com`
                 background: 'none',
                 border: 'none',
                 borderBottom: activeTab === 'skipped' ? '2px solid #2563EB' : '2px solid transparent',
-                padding: '12px 14px',
-                fontSize: 13,
+                padding: '10px 10px',
+                fontSize: 12.5,
                 fontWeight: activeTab === 'skipped' ? 700 : 500,
                 color: activeTab === 'skipped' ? '#2563EB' : '#64748B',
                 cursor: 'pointer'
@@ -2192,17 +2035,17 @@ Website: https://smarthireus.com`
 
           {/* Broadened match hint banner */}
           {filteredCandidates.length === 0 && displayCandidates.length > 0 && (
-            <div style={{ padding: '6px 12px', backgroundColor: '#EFF6FF', borderBottom: '1px solid #DBEAFE', fontSize: 11, color: '#1E40AF', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span>Showing top relevant candidate fits for Req #{selectedJobId}</span>
+            <div style={{ padding: '6px 12px', backgroundColor: '#EFF6FF', borderBottom: '1px solid #DBEAFE', fontSize: 11, color: '#1E40AF' }}>
+              Showing closest matches for Req #{selectedJobId}
             </div>
           )}
 
           {/* Candidates Scrollable List */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ flex: 1, overflowY: 'auto', padding: '10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
             {displayCandidates.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '40px 16px', color: '#64748B' }}>
-                <div style={{ fontSize: 14, fontWeight: 600, color: '#0F172A', marginBottom: 4 }}>No candidates match criteria</div>
-                <div style={{ fontSize: 12 }}>Try expanding the location or clicking CLEAR ALL.</div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: '#0F172A', marginBottom: 4 }}>No candidates match criteria</div>
+                <div style={{ fontSize: 12 }}>Try clearing Boolean filters or adjusting location.</div>
               </div>
             ) : (
               <>
@@ -2217,101 +2060,83 @@ Website: https://smarthireus.com`
                       style={{
                         backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF',
                         borderRadius: 6,
-                        border: isSelected ? '2px solid #2563EB' : '1px solid #E2E8F0',
-                        padding: '12px 14px',
+                        border: isSelected ? '1.5px solid #2563EB' : '1px solid #E2E8F0',
+                        padding: '10px 12px',
                         cursor: 'pointer',
-                        boxShadow: isSelected ? '0 2px 8px rgba(37, 99, 235, 0.15)' : '0 1px 2px rgba(0,0,0,0.02)',
-                        transition: 'all 0.15s ease',
-                        position: 'relative'
+                        transition: 'border-color 0.15s ease',
+                        minWidth: 0
                       }}
                     >
-                      {/* Top Row: Checkbox, Viewed Tag, Source Badge, Star */}
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <input
-                            type="checkbox"
-                            onClick={(e) => e.stopPropagation()}
-                            style={{ cursor: 'pointer', accentColor: '#2563EB' }}
-                          />
-                          {cand.isRelaxedFit ? (
-                            <span style={{ fontSize: 10, backgroundColor: '#E0E7FF', color: '#3730A3', fontWeight: 700, padding: '1px 5px', borderRadius: 3 }}>
-                              Req Fit
-                            </span>
-                          ) : (
-                            <span style={{ fontSize: 10, backgroundColor: '#F3E8FF', color: '#7E22CE', fontWeight: 600, padding: '1px 5px', borderRadius: 3 }}>
-                              Viewed
-                            </span>
-                          )}
-                          {renderSourceBadge(cand.sourceCategory, cand.source)}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {/* Row 1: Name + Match % + Star */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 3 }}>
+                        <span style={{
+                          fontSize: 13.5,
+                          fontWeight: 700,
+                          color: isSelected ? '#1D4ED8' : '#0F172A',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          minWidth: 0
+                        }} title={cand.name}>
+                          {cand.name}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                           <span style={{
                             fontSize: 10.5,
                             fontWeight: 700,
-                            color: cand.matchScore >= 80 ? '#15803D' : '#D97706',
+                            color: cand.matchScore >= 80 ? '#15803D' : '#B45309',
                             backgroundColor: cand.matchScore >= 80 ? '#DCFCE7' : '#FEF3C7',
                             padding: '1px 6px',
                             borderRadius: 4
                           }}>
-                            {cand.matchScore}% Fit
+                            {cand.matchScore}%
                           </span>
                           <button
+                            type="button"
                             onClick={(e) => toggleFavorite(cand.id, e)}
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2 }}
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 2, display: 'flex' }}
                             title="Add to Favorites"
                           >
-                            <IconStar filled={isFav} size={14} color={isFav ? '#F59E0B' : '#94A3B8'} />
+                            <IconStar filled={isFav} size={13} color={isFav ? '#F59E0B' : '#94A3B8'} />
                           </button>
                         </div>
                       </div>
 
-                      {/* Candidate Name & Title */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 2 }}>
-                        <span style={{ fontSize: 14, fontWeight: 700, color: '#1E40AF', letterSpacing: '-0.01em' }}>
-                          {cand.name}
-                        </span>
-                        <IconExternalLink size={11} color="#64748B" />
+                      {/* Row 2: Role & Location */}
+                      <div style={{
+                        fontSize: 12,
+                        color: '#475569',
+                        marginBottom: 6,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap'
+                      }} title={`${cand.title} · ${cand.location}`}>
+                        <span style={{ fontWeight: 600, color: '#334155' }}>{cand.title}</span>
+                        {cand.location ? ` · ${cand.location}` : ''}
                       </div>
 
-                      <div style={{ fontSize: 12.5, fontWeight: 600, color: '#334155', marginBottom: 2 }}>
-                        {cand.title}
+                      {/* Row 3: Compact Source + Top 2 Skills */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                        {renderSourceBadge(cand.sourceCategory, cand.source)}
+                        {cand.skills && cand.skills.slice(0, 2).map((s, idx) => (
+                          <span
+                            key={idx}
+                            style={{
+                              fontSize: 10,
+                              backgroundColor: '#F1F5F9',
+                              color: '#475569',
+                              padding: '1px 6px',
+                              borderRadius: 3,
+                              maxWidth: 110,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {safeSkillLabel(s)}
+                          </span>
+                        ))}
                       </div>
-
-                      <div style={{ fontSize: 12, color: '#64748B', marginBottom: 6 }}>
-                        {cand.location}
-                      </div>
-
-                      <div style={{ fontSize: 11, color: '#94A3B8', marginBottom: 8 }}>
-                        Updated: {cand.updatedRecency}
-                      </div>
-
-                      {/* Current role text */}
-                      {cand.currentRole && (
-                        <div style={{ fontSize: 11.5, color: '#475569', marginBottom: 6, lineHeight: 1.4 }}>
-                          <strong style={{ color: '#0F172A' }}>Current:</strong> {cand.currentRole}
-                        </div>
-                      )}
-
-                      {/* Top skills pills */}
-                      {cand.skills && cand.skills.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                          {cand.skills.slice(0, 3).map((s, idx) => (
-                            <span
-                              key={idx}
-                              style={{
-                                fontSize: 10.5,
-                                backgroundColor: '#F1F5F9',
-                                color: '#334155',
-                                padding: '2px 6px',
-                                borderRadius: 3,
-                                border: '1px solid #E2E8F0'
-                              }}
-                            >
-                              {safeSkillLabel(s)}
-                            </span>
-                          ))}
-                        </div>
-                      )}
                     </div>
                   )
                 })}
@@ -2327,15 +2152,14 @@ Website: https://smarthireus.com`
                       border: '1px solid #BFDBFE',
                       borderRadius: 6,
                       fontSize: 12,
-                      fontWeight: 700,
+                      fontWeight: 600,
                       color: '#1D4ED8',
                       cursor: 'pointer',
-                      marginTop: 4,
-                      marginBottom: 12,
-                      textAlign: 'center'
+                      marginTop: 2,
+                      marginBottom: 8
                     }}
                   >
-                    Load More Candidates ({displayCandidates.length - visibleCount} remaining)
+                    Load More ({displayCandidates.length - visibleCount} remaining)
                   </button>
                 )}
               </>
@@ -2343,55 +2167,56 @@ Website: https://smarthireus.com`
           </div>
         </div>
 
-        {/* ─── COLUMN 3: RIGHT DETAIL SPLIT PANE (FLEX 1) ────────────────── */}
+        {/* ─── COLUMN 3: SPACIOUS RIGHT DETAIL PANE (NEVER CLIPS) ──────────── */}
         <div style={{
           flex: 1,
-          minWidth: 420,
+          minWidth: 0,
           backgroundColor: '#FFFFFF',
           display: 'flex',
           flexDirection: 'column',
-          overflowY: 'auto'
+          overflowY: 'auto',
+          overflowX: 'hidden'
         }}>
           {selectedCandidate ? (
-            <div>
+            <div style={{ minWidth: 0 }}>
               {/* Candidate Top Header Bar */}
               <div style={{
-                padding: '16px 24px',
+                padding: '14px 20px',
                 borderBottom: '1px solid #E2E8F0',
                 backgroundColor: '#FFFFFF',
                 display: 'flex',
                 alignItems: 'flex-start',
                 justifyContent: 'space-between',
                 flexWrap: 'wrap',
-                gap: 12
+                gap: 10
               }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                    <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#0F172A' }}>
+                <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                    <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#0F172A', wordBreak: 'break-word' }}>
                       {selectedCandidate.name}
                     </h2>
-                    <IconExternalLink size={13} color="#2563EB" />
                     {renderSourceBadge(selectedCandidate.sourceCategory, selectedCandidate.source)}
                   </div>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 2 }}>
-                    {selectedCandidate.title} {selectedCandidate.company ? `• ${selectedCandidate.company}` : ''}
+                  <div style={{ fontSize: 12.5, fontWeight: 600, color: '#334155', marginBottom: 2 }}>
+                    {selectedCandidate.title}{selectedCandidate.company ? ` · ${selectedCandidate.company}` : ''}
                   </div>
-                  <div style={{ fontSize: 12.5, color: '#64748B' }}>
+                  <div style={{ fontSize: 12, color: '#64748B' }}>
                     {selectedCandidate.location}
                   </div>
                 </div>
 
-                {/* Right Action Icons (Star, Share, In-App Email, Push to Pipeline) */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {/* Action Buttons */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <button
+                    type="button"
                     onClick={() => toggleFavorite(selectedCandidate.id)}
                     style={{
-                      background: favoriteIds.has(selectedCandidate.id) ? '#FEF3C7' : '#F1F5F9',
+                      background: favoriteIds.has(selectedCandidate.id) ? '#FEF3C7' : '#F8FAFC',
                       border: `1px solid ${favoriteIds.has(selectedCandidate.id) ? '#FDE68A' : '#CBD5E1'}`,
                       borderRadius: 6,
-                      padding: '7px 10px',
+                      padding: '6px 10px',
                       cursor: 'pointer',
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
                       gap: 4,
                       fontSize: 12,
@@ -2400,32 +2225,32 @@ Website: https://smarthireus.com`
                     }}
                     title="Toggle Favorite"
                   >
-                    <IconStar filled={favoriteIds.has(selectedCandidate.id)} size={14} />
+                    <IconStar filled={favoriteIds.has(selectedCandidate.id)} size={13} />
                     <span>Star</span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => handleCopyText(`${selectedCandidate.name}\t${selectedCandidate.title}\t${selectedCandidate.email}\t${selectedCandidate.phone}\t${selectedCandidate.location}\t${selectedCandidate.rate}\t${selectedCandidate.source}`, 'tsv')}
                     style={{
-                      backgroundColor: '#F1F5F9',
+                      backgroundColor: '#F8FAFC',
                       border: '1px solid #CBD5E1',
                       borderRadius: 6,
-                      padding: '7px 10px',
+                      padding: '6px 10px',
                       cursor: 'pointer',
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
                       gap: 4,
                       fontSize: 12,
                       fontWeight: 600,
                       color: '#475569'
                     }}
-                    title="Copy Tab-Separated Values for Excel paste"
+                    title="Copy candidate details"
                   >
                     <IconShare size={13} />
-                    <span>{copiedField === 'tsv' ? 'Copied!' : 'Share / Copy'}</span>
+                    <span>{copiedField === 'tsv' ? 'Copied' : 'Copy'}</span>
                   </button>
 
-                  {/* IN-APP DIRECT EMAIL DISPATCH (NO EXTERNAL MAILTO APP) */}
                   <button
                     type="button"
                     onClick={() => handleOpenEmailModal(selectedCandidate)}
@@ -2433,39 +2258,40 @@ Website: https://smarthireus.com`
                       backgroundColor: '#EFF6FF',
                       border: '1px solid #BFDBFE',
                       borderRadius: 6,
-                      padding: '7px 12px',
+                      padding: '6px 11px',
                       cursor: 'pointer',
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
                       fontSize: 12,
-                      fontWeight: 700,
+                      fontWeight: 600,
                       color: '#1D4ED8'
                     }}
-                    title="Open In-App Direct Outreach Email with Full Job Description"
+                    title="Send outreach email"
                   >
                     <IconMail size={13} color="#1D4ED8" />
-                    <span>Email Outreach</span>
+                    <span>Email</span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => handlePushToPipeline(selectedCandidate)}
                     style={{
                       backgroundColor: pushedIds.has(selectedCandidate.id) ? '#16A34A' : '#2563EB',
                       color: '#FFFFFF',
                       border: 'none',
                       borderRadius: 6,
-                      padding: '7px 14px',
+                      padding: '6px 12px',
                       fontSize: 12,
-                      fontWeight: 700,
+                      fontWeight: 600,
                       cursor: 'pointer',
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 6
+                      gap: 5
                     }}
                   >
                     <IconFolderPlus size={13} color="#FFFFFF" />
-                    <span>{pushedIds.has(selectedCandidate.id) ? 'Pushed to ATS ✓' : 'Add to Pipeline'}</span>
+                    <span>{pushedIds.has(selectedCandidate.id) ? 'Added to Pipeline' : 'Add to Pipeline'}</span>
                   </button>
                 </div>
               </div>
@@ -2475,7 +2301,7 @@ Website: https://smarthireus.com`
                 display: 'flex',
                 borderBottom: '1px solid #E2E8F0',
                 backgroundColor: '#FFFFFF',
-                padding: '0 24px'
+                padding: '0 20px'
               }}>
                 <button
                   onClick={() => setDetailTab('profile')}
@@ -2486,7 +2312,7 @@ Website: https://smarthireus.com`
                     color: detailTab === 'profile' ? '#2563EB' : '#64748B',
                     fontWeight: detailTab === 'profile' ? 700 : 500,
                     fontSize: 13,
-                    padding: '12px 16px',
+                    padding: '10px 14px',
                     cursor: 'pointer'
                   }}
                 >
@@ -2501,9 +2327,9 @@ Website: https://smarthireus.com`
                     color: detailTab === 'resume' ? '#2563EB' : '#64748B',
                     fontWeight: detailTab === 'resume' ? 700 : 500,
                     fontSize: 13,
-                    padding: '12px 16px',
+                    padding: '10px 14px',
                     cursor: 'pointer',
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
                     gap: 6
                   }}
@@ -2514,30 +2340,31 @@ Website: https://smarthireus.com`
               </div>
 
               {/* Tab Content */}
-              <div style={{ padding: '20px 24px' }}>
+              <div style={{ padding: '18px 20px' }}>
                 {detailTab === 'profile' ? (
                   <div>
-                    {/* Contact Information Box */}
+                    {/* Contact & Profile Summary Grid */}
                     <div style={{
                       backgroundColor: '#F8FAFC',
                       border: '1px solid #E2E8F0',
                       borderRadius: 8,
-                      padding: '16px 20px',
-                      marginBottom: 20
+                      padding: '14px 16px',
+                      marginBottom: 18
                     }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: 12 }}>
-                        Verified Candidate Information
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: 10 }}>
+                        Candidate Overview
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-                        <div>
-                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Phone Number:</div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontSize: 13.5, fontWeight: 600, color: '#2563EB' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 12 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Phone</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <span style={{ fontSize: 13, fontWeight: 600, color: '#2563EB', overflowWrap: 'anywhere' }}>
                               {selectedCandidate.phone}
                             </span>
                             <button
+                              type="button"
                               onClick={() => handleCopyText(selectedCandidate.phone, 'phone')}
-                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', padding: 2 }}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', padding: 2, flexShrink: 0 }}
                               title="Copy Phone"
                             >
                               <IconCopy size={11} />
@@ -2546,15 +2373,16 @@ Website: https://smarthireus.com`
                           </div>
                         </div>
 
-                        <div>
-                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Email Address:</div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontSize: 13.5, fontWeight: 600, color: '#2563EB' }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Email</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <span style={{ fontSize: 13, fontWeight: 600, color: '#2563EB', overflowWrap: 'anywhere' }}>
                               {selectedCandidate.email}
                             </span>
                             <button
+                              type="button"
                               onClick={() => handleCopyText(selectedCandidate.email, 'email')}
-                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', padding: 2 }}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', padding: 2, flexShrink: 0 }}
                               title="Copy Email"
                             >
                               <IconCopy size={11} />
@@ -2564,51 +2392,51 @@ Website: https://smarthireus.com`
                         </div>
 
                         <div>
-                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Intake Channel / Source:</div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            {renderSourceBadge(selectedCandidate.sourceCategory, selectedCandidate.source)}
-                          </div>
-                        </div>
-
-                        <div>
-                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Work Authorization:</div>
+                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Work Authorization</div>
                           <div style={{ fontSize: 13, fontWeight: 600, color: '#0F172A' }}>
                             {selectedCandidate.visaStatus || 'US Citizen'}
                           </div>
                         </div>
 
                         <div>
-                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Target Rate / Compensation:</div>
+                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Target Rate</div>
                           <div style={{ fontSize: 13, fontWeight: 600, color: '#16A34A' }}>
                             {selectedCandidate.rate || 'Negotiable'} ({selectedCandidate.contractType || 'C2C'})
                           </div>
                         </div>
 
                         <div>
-                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Total Professional Exp:</div>
+                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Experience</div>
                           <div style={{ fontSize: 13, fontWeight: 600, color: '#0F172A' }}>
-                            {selectedCandidate.experience || '8+ Years'}
+                            {selectedCandidate.experience || '—'}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div style={{ fontSize: 11, color: '#64748B', marginBottom: 2 }}>Source</div>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: '#334155' }}>
+                            {selectedCandidate.source || 'ATS Database'}
                           </div>
                         </div>
                       </div>
                     </div>
 
-                    {/* Quick Profile Summary */}
-                    <div style={{ marginBottom: 20 }}>
-                      <h4 style={{ fontSize: 13, fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: 8 }}>
-                        Experience Overview
-                      </h4>
-                      <p style={{ fontSize: 13, color: '#475569', lineHeight: 1.6, margin: 0 }}>
-                        {selectedCandidate.currentRole ? `Currently serving as ${selectedCandidate.currentRole}. ` : ''}
-                        Expert in enterprise systems architecture, requirements elicitation, and high-availability delivery.
-                      </p>
-                    </div>
+                    {selectedCandidate.currentRole && (
+                      <div style={{ marginBottom: 16 }}>
+                        <h4 style={{ fontSize: 12, fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: 6, marginTop: 0 }}>
+                          Current Role
+                        </h4>
+                        <p style={{ fontSize: 13, color: '#475569', lineHeight: 1.5, margin: 0 }}>
+                          {selectedCandidate.currentRole}
+                        </p>
+                      </div>
+                    )}
 
-                    {/* All Core Competencies */}
+                    {/* Skills */}
                     {selectedCandidate.skills && selectedCandidate.skills.length > 0 && (
                       <div>
-                        <h4 style={{ fontSize: 13, fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: 8 }}>
-                          Core Competencies & Verified Skills
+                        <h4 style={{ fontSize: 12, fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: 8, marginTop: 0 }}>
+                          Skills
                         </h4>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                           {selectedCandidate.skills.map((s, idx) => (
@@ -2619,7 +2447,7 @@ Website: https://smarthireus.com`
                                 backgroundColor: '#EFF6FF',
                                 color: '#1E40AF',
                                 border: '1px solid #BFDBFE',
-                                padding: '4px 10px',
+                                padding: '3px 9px',
                                 borderRadius: 4,
                                 fontWeight: 500
                               }}
@@ -2632,48 +2460,50 @@ Website: https://smarthireus.com`
                     )}
                   </div>
                 ) : (
-                  /* ─── RESUME TAB: ON-DEMAND / LAZY LOADED WITH RULE 11 BULLETS ─── */
+                  /* ─── RESUME TAB ─── */
                   <div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
                       <div style={{ fontSize: 12, color: '#64748B' }}>
-                        {isLoadingResume ? '⏳ Fetching resume data on demand...' : '✓ Full Resume Loaded on Demand (Optimized Payload)'}
+                        {isLoadingResume ? 'Fetching resume data...' : 'Full Resume'}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <button
+                          type="button"
                           onClick={() => handleCopyText(activeResumeContent, 'resume_full')}
                           style={{
                             background: '#FFFFFF',
                             border: '1px solid #CBD5E1',
                             borderRadius: 4,
-                            padding: '6px 12px',
+                            padding: '5px 10px',
                             fontSize: 12,
                             color: '#334155',
                             cursor: 'pointer',
-                            display: 'flex',
+                            display: 'inline-flex',
                             alignItems: 'center',
-                            gap: 6
+                            gap: 5
                           }}
                         >
-                          <IconCopy size={13} />
-                          <span>{copiedField === 'resume_full' ? 'Copied Resume!' : 'Copy Resume'}</span>
+                          <IconCopy size={12} />
+                          <span>{copiedField === 'resume_full' ? 'Copied' : 'Copy Resume'}</span>
                         </button>
                         <button
+                          type="button"
                           onClick={() => window.print()}
                           style={{
                             background: '#FFFFFF',
                             border: '1px solid #CBD5E1',
                             borderRadius: 4,
-                            padding: '6px 12px',
+                            padding: '5px 10px',
                             fontSize: 12,
                             color: '#334155',
                             cursor: 'pointer',
-                            display: 'flex',
+                            display: 'inline-flex',
                             alignItems: 'center',
-                            gap: 6
+                            gap: 5
                           }}
                         >
-                          <IconPrinter size={13} />
-                          <span>Print Resume</span>
+                          <IconPrinter size={12} />
+                          <span>Print</span>
                         </button>
                       </div>
                     </div>
@@ -2683,40 +2513,39 @@ Website: https://smarthireus.com`
                         backgroundColor: '#FFFFFF',
                         border: '1px solid #E2E8F0',
                         borderRadius: 8,
-                        padding: '40px 28px',
+                        padding: '36px 24px',
                         textAlign: 'center',
                         color: '#64748B'
                       }}>
-                        <div style={{ fontSize: 14, fontWeight: 600, color: '#2563EB', marginBottom: 8 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 600, color: '#2563EB', marginBottom: 6 }}>
                           Loading candidate resume...
                         </div>
-                        <div style={{ fontSize: 12 }}>Fetching structured dossier from ATS talent archives without bloating browser memory.</div>
+                        <div style={{ fontSize: 12 }}>Fetching structured resume text from ATS storage.</div>
                       </div>
                     ) : (
                       <div style={{
                         backgroundColor: '#FFFFFF',
                         border: '1px solid #E2E8F0',
                         borderRadius: 8,
-                        padding: '24px 28px',
+                        padding: '20px 24px',
                         fontFamily: "'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif",
-                        lineHeight: 1.7,
-                        fontSize: 13.5,
-                        color: '#1E293B',
-                        boxShadow: '0 1px 3px rgba(0,0,0,0.02)'
+                        lineHeight: 1.65,
+                        fontSize: 13,
+                        color: '#1E293B'
                       }}>
-                        <div style={{ fontSize: 20, fontWeight: 800, color: '#0F172A', marginBottom: 4 }}>
+                        <div style={{ fontSize: 18, fontWeight: 700, color: '#0F172A', marginBottom: 3 }}>
                           {selectedCandidate.name}
                         </div>
-                        <div style={{ fontSize: 14, fontWeight: 600, color: '#2563EB', marginBottom: 4 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 600, color: '#2563EB', marginBottom: 4 }}>
                           {selectedCandidate.title}
                         </div>
-                        <div style={{ fontSize: 12.5, color: '#64748B', marginBottom: 16 }}>
-                          {selectedCandidate.location} • {selectedCandidate.phone} • {selectedCandidate.email}
+                        <div style={{ fontSize: 12, color: '#64748B', marginBottom: 14, overflowWrap: 'anywhere' }}>
+                          {selectedCandidate.location} · {selectedCandidate.phone} · {selectedCandidate.email}
                         </div>
 
-                        <hr style={{ border: 'none', borderTop: '1px solid #E2E8F0', margin: '16px 0' }} />
+                        <hr style={{ border: 'none', borderTop: '1px solid #E2E8F0', margin: '14px 0' }} />
 
-                        <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>
+                        <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', overflowWrap: 'anywhere' }}>
                           {activeResumeContent}
                         </div>
                       </div>
@@ -2726,7 +2555,7 @@ Website: https://smarthireus.com`
               </div>
             </div>
           ) : (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#94A3B8', fontSize: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#94A3B8', fontSize: 13.5 }}>
               Select a candidate from the matches list to view full profile and resume
             </div>
           )}

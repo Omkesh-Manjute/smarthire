@@ -17081,22 +17081,29 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
       return res.status(400).json({ success: false, error: 'Recipient email and email body are required' });
     }
 
+    loadEmailConfigs();
     const recruiterEmail = (req.headers['x-recruiter-email'] || reqFromEmail || 'omkesh@coolsofttech.com').toLowerCase().trim();
-    const cfg = emailConfigsStore[recruiterEmail] || emailConfigsStore['omkesh@coolsofttech.com'] || {};
-    const fromEmail = cfg.fromEmail || recruiterEmail || process.env.EMAIL_USER || 'omkesh@coolsofttech.com';
-    const cleanedPass = (cfg.appPassword || process.env.EMAIL_PASS || process.env.SMTP_PASS || '').replace(/\s+/g, '');
-    const smtpHost = cfg.smtpHost || process.env.EMAIL_HOST || 'smtp.bizmail.yahoo.com';
+    const cfg = getRecruiterEmailConfig(recruiterEmail) || emailConfigsStore['omkesh@coolsofttech.com'] || {};
+    const fromEmail = (cfg.fromEmail || recruiterEmail || process.env.EMAIL_USER || 'omkesh@coolsofttech.com').toLowerCase().trim();
+    const cleanedPass = (cfg.appPassword || (fromEmail === 'omkesh@coolsofttech.com' ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || '') : '')).replace(/\s+/g, '');
+    const smtpHost = resolveDefaultSmtpHost(cfg, fromEmail);
     const port = parseInt(cfg.smtpPort || process.env.EMAIL_PORT || '465');
     const isSecure = cfg.security === 'SSL' || port === 465;
+    const senderDisplayName = (cfg.displayName || (recruiterEmail.split('@')[0] ? recruiterEmail.split('@')[0].toUpperCase() : 'Omkesh Manjute')).replace(/\s*\(SmartHire\)/gi, '').trim();
 
     let sentViaSmtp = false;
+    let dispatchedFrom = fromEmail;
+    let usingRelay = false;
     let smtpError = null;
 
-    if (cleanedPass) {
-      try {
-        const nodemailer = await import('nodemailer').catch(() => null);
-        if (nodemailer && nodemailer.default) {
-          const transporter = nodemailer.default.createTransport({
+    const nodemailer = await import('nodemailer').catch(() => null);
+    if (nodemailer) {
+      const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
+
+      // 1. Try primary configured SMTP if credentials exist and not in temporary cooldown
+      if (cleanedPass && getSmtpCooldownRemainingMs(fromEmail) === 0) {
+        try {
+          const transporter = createTransport({
             host: smtpHost,
             port: port,
             secure: isSecure,
@@ -17107,35 +17114,78 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
             socketTimeout: 15000
           });
 
-          const senderDisplayName = cfg.displayName || (recruiterEmail.split('@')[0] ? recruiterEmail.split('@')[0].toUpperCase() : 'Omkesh Manjute');
           await transporter.sendMail({
             from: `"${senderDisplayName}" <${fromEmail}>`,
             to: toEmail,
             replyTo: fromEmail,
-            subject: subject || `Immediate Opportunity — Coolsoft LLC`,
+            subject: subject || 'Immediate Opportunity — SmartHire',
             text: emailBody
           });
+          transporter.close();
           sentViaSmtp = true;
+          dispatchedFrom = fromEmail;
+        } catch (mailErr) {
+          console.warn('[MonsterAPI] Primary SMTP send error:', mailErr.message);
+          smtpError = mailErr.message;
+          evictSmtpTransportersForEmail(fromEmail);
+          if (isSmtpBurstOrAuthLock(mailErr.message)) {
+            markSmtpCooldown(fromEmail);
+          }
         }
-      } catch (mailErr) {
-        console.warn('[MonsterAPI] SMTP send error:', mailErr.message);
-        smtpError = mailErr.message;
+      }
+
+      // 2. Automatic fallback to SmartHire Hostinger Relays
+      if (!sentViaSmtp) {
+        const relays = getConfiguredHostingerRelays();
+        for (const relay of relays) {
+          try {
+            const relayTransporter = createTransport({
+              host: relay.host,
+              port: relay.port,
+              secure: relay.secure,
+              auth: { user: relay.email, pass: relay.pass },
+              tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+              connectionTimeout: 10000,
+              greetingTimeout: 10000,
+              socketTimeout: 15000
+            });
+            await relayTransporter.sendMail({
+              from: `"${senderDisplayName} (SmartHire)" <${relay.email}>`,
+              to: toEmail,
+              replyTo: recruiterEmail,
+              subject: subject || 'Immediate Opportunity — SmartHire',
+              text: emailBody
+            });
+            relayTransporter.close();
+            sentViaSmtp = true;
+            dispatchedFrom = relay.email;
+            usingRelay = true;
+            smtpError = null;
+            break;
+          } catch (relayErr) {
+            console.warn(`[MonsterAPI] Relay ${relay.email} failed:`, relayErr.message);
+            smtpError = relayErr.message;
+          }
+        }
       }
     }
 
     if (sentViaSmtp) {
       return res.json({
         success: true,
-        message: `Outreach email delivered to ${toEmail} from ${fromEmail}!`,
+        message: usingRelay
+          ? `Outreach email delivered to ${toEmail} via SmartHire Relay (${dispatchedFrom})!`
+          : `Outreach email delivered to ${toEmail} from ${dispatchedFrom}!`,
         deliveredVia: 'SMTP',
-        from: fromEmail
+        usingRelay,
+        from: dispatchedFrom
       });
     }
 
     if (smtpError) {
       return res.status(500).json({
         success: false,
-        error: `SMTP Delivery Failed: ${smtpError}. Please check your 16-letter App Password in Settings.`
+        error: `SMTP Delivery Failed: ${smtpError}. Please check your App Password in Settings.`
       });
     }
 
