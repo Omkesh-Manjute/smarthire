@@ -8826,18 +8826,18 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
               
               {/* Tobu Sticky Top Action Bar */}
               <div style={{
-                padding: '10px 24px',
+                padding: '8px 20px',
                 borderBottom: `1px solid ${C.border}`,
                 backgroundColor: C.surface,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 flexWrap: 'wrap',
-                gap: 12,
+                gap: 10,
                 flexShrink: 0
               }}>
-                {/* Left: Previous / Next Candidate Navigation & Table View Switcher */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {/* Left: Compact Arrow Navigation & Short Back Button */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <button
                     type="button"
                     onClick={handlePrevCandidate}
@@ -8846,28 +8846,20 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                       background: C.inputBg,
                       border: `1px solid ${C.border}`,
                       borderRadius: 6,
-                      padding: '6px 12px',
-                      fontSize: 12.5,
-                      fontWeight: 700,
+                      width: 30,
+                      height: 30,
+                      padding: 0,
                       color: activeCandidateIndex <= 0 ? C.textSecondary : C.textPrimary,
-                      opacity: activeCandidateIndex <= 0 ? 0.5 : 1,
+                      opacity: activeCandidateIndex <= 0 ? 0.45 : 1,
                       cursor: activeCandidateIndex <= 0 ? 'not-allowed' : 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 5
+                      justifyContent: 'center'
                     }}
-                    title="Previous Candidate (Keyboard: K or ArrowLeft)"
+                    title="Previous Candidate (K or ArrowLeft)"
+                    aria-label="Previous Candidate"
                   >
-                    <IconChevronLeft /> <span>Prev Candidate</span>
-                    <kbd style={{
-                      fontSize: 10,
-                      fontWeight: 800,
-                      backgroundColor: isLight ? '#E2E8F0' : '#334155',
-                      color: C.textSecondary,
-                      padding: '1px 5px',
-                      borderRadius: 3,
-                      fontFamily: 'monospace'
-                    }}>K</kbd>
+                    <IconChevronLeft />
                   </button>
 
                   <button
@@ -8878,40 +8870,33 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                       background: C.inputBg,
                       border: `1px solid ${C.border}`,
                       borderRadius: 6,
-                      padding: '6px 12px',
-                      fontSize: 12.5,
-                      fontWeight: 700,
+                      width: 30,
+                      height: 30,
+                      padding: 0,
                       color: (activeCandidateIndex < 0 || activeCandidateIndex >= filteredCandidates.length - 1) ? C.textSecondary : C.textPrimary,
-                      opacity: (activeCandidateIndex < 0 || activeCandidateIndex >= filteredCandidates.length - 1) ? 0.5 : 1,
+                      opacity: (activeCandidateIndex < 0 || activeCandidateIndex >= filteredCandidates.length - 1) ? 0.45 : 1,
                       cursor: (activeCandidateIndex < 0 || activeCandidateIndex >= filteredCandidates.length - 1) ? 'not-allowed' : 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 5
+                      justifyContent: 'center'
                     }}
-                    title="Next Candidate (Keyboard: J or ArrowRight)"
+                    title="Next Candidate (J or ArrowRight)"
+                    aria-label="Next Candidate"
                   >
-                    <span>Next Candidate</span> <IconChevronRight />
-                    <kbd style={{
-                      fontSize: 10,
-                      fontWeight: 800,
-                      backgroundColor: isLight ? '#E2E8F0' : '#334155',
-                      color: C.textSecondary,
-                      padding: '1px 5px',
-                      borderRadius: 3,
-                      fontFamily: 'monospace'
-                    }}>J</kbd>
+                    <IconChevronRight />
                   </button>
 
                   <span style={{
-                    fontSize: 12,
+                    fontSize: 11.5,
                     fontWeight: 700,
                     color: C.textSecondary,
                     background: C.inputBg,
                     border: `1px solid ${C.border}`,
-                    padding: '4px 10px',
-                    borderRadius: 14
+                    padding: '4px 9px',
+                    borderRadius: 6,
+                    whiteSpace: 'nowrap'
                   }}>
-                    {filteredCandidates.length > 0 ? `Candidate ${activeCandidateIndex + 1} of ${filteredCandidates.length}` : '0 Candidates'}
+                    {filteredCandidates.length > 0 ? `${activeCandidateIndex + 1} / ${filteredCandidates.length}` : '0 / 0'}
                   </span>
 
                   <button
@@ -8922,144 +8907,23 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                       color: '#2563EB',
                       border: '1px solid #BFDBFE',
                       borderRadius: 6,
-                      padding: '6px 14px',
+                      padding: '5px 10px',
                       fontSize: 12,
-                      fontWeight: 800,
+                      fontWeight: 700,
                       cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 6
+                      gap: 4,
+                      whiteSpace: 'nowrap'
                     }}
-                    title="Return to Candidates Table (Keyboard: ESC)"
+                    title="Back to Candidates Table (ESC)"
                   >
-                    <span>←</span> <span>Back to Candidates Table</span>
-                    <kbd style={{
-                      fontSize: 10,
-                      fontWeight: 800,
-                      backgroundColor: '#DBEAFE',
-                      color: '#1D4ED8',
-                      padding: '1px 5px',
-                      borderRadius: 3,
-                      fontFamily: 'monospace'
-                    }}>ESC</kbd>
+                    <span>←</span> <span>Back</span>
                   </button>
                 </div>
 
-                {/* Right Action Cluster: Refined Enterprise Controls */}
+                {/* Right Action Cluster: Share only */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenPushModal(activeCandidate)}
-                    style={{
-                      background: '#2563EB',
-                      color: '#FFFFFF',
-                      border: 'none',
-                      borderRadius: 6,
-                      padding: '6px 12px',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5
-                    }}
-                    title="Push candidate to Jobs in Hand / active requisition"
-                  >
-                    <span>Push to Jobs</span> <span>↗</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleOpenLinkedInModal(activeCandidate)}
-                    style={{
-                      background: activeCandidate?.linkedinVerification
-                        ? (activeCandidate.linkedinVerification.overallStatus === 'MATCH'
-                            ? '#ECFDF5'
-                            : (activeCandidate.linkedinVerification.overallStatus === 'CONFLICT' ? '#FEF2F2' : '#FFFBEB'))
-                        : C.inputBg,
-                      color: activeCandidate?.linkedinVerification
-                        ? (activeCandidate.linkedinVerification.overallStatus === 'MATCH'
-                            ? '#047857'
-                            : (activeCandidate.linkedinVerification.overallStatus === 'CONFLICT' ? '#B91C1C' : '#B45309'))
-                        : C.textPrimary,
-                      border: `1px solid ${
-                        activeCandidate?.linkedinVerification
-                          ? (activeCandidate.linkedinVerification.overallStatus === 'MATCH'
-                              ? '#A7F3D0'
-                              : (activeCandidate.linkedinVerification.overallStatus === 'CONFLICT' ? '#FECACA' : '#FDE68A'))
-                          : C.border
-                      }`,
-                      borderRadius: 6,
-                      padding: '6px 10px',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5
-                    }}
-                    title="Verify candidate companies, titles, dates and skills against LinkedIn profile"
-                  >
-                    <IconLinkedIn />
-                    <span>
-                      {activeCandidate?.linkedinVerification
-                        ? `LinkedIn ${activeCandidate.linkedinVerification.overallStatus === 'MATCH' ? 'Verified' : (activeCandidate.linkedinVerification.overallStatus === 'CONFLICT' ? 'Conflict' : 'Partial')} (${activeCandidate.linkedinVerification.confidenceScore}%)`
-                        : 'LinkedIn'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleOpenSubmittalPack(activeCandidate)}
-                    style={{
-                      background: C.inputBg,
-                      color: C.textPrimary,
-                      border: `1px solid ${C.border}`,
-                      borderRadius: 6,
-                      padding: '6px 10px',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5
-                    }}
-                    title="Format Client Coversheet & Branded Submittal Pack"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                      <polyline points="14 2 14 8 20 8" />
-                      <line x1="9" y1="15" x2="15" y2="15" />
-                      <line x1="9" y1="11" x2="15" y2="11" />
-                    </svg>
-                    <span>Submittal</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleOpenSmartSignRtr(activeCandidate)}
-                    style={{
-                      background: C.inputBg,
-                      color: C.textPrimary,
-                      border: `1px solid ${C.border}`,
-                      borderRadius: 6,
-                      padding: '6px 10px',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5
-                    }}
-                    title="Generate and send SmartSign Right to Represent (RTR) digital agreement"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M12 19l7-7 3 3-7 7-3-3z" />
-                      <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-                    </svg>
-                    <span>RTR</span>
-                  </button>
-
                   <button
                     type="button"
                     onClick={() => handleShareCandidate(activeCandidate)}
@@ -9079,27 +8943,6 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                     title="Share Candidate via Email"
                   >
                     <IconShare /> <span>Share</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteCandidate(activeCandidate)}
-                    style={{
-                      background: 'rgba(239, 68, 68, 0.08)',
-                      border: '1px solid rgba(239, 68, 68, 0.25)',
-                      borderRadius: 6,
-                      padding: '6px 10px',
-                      fontSize: 12,
-                      fontWeight: 700,
-                      color: '#DC2626',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5
-                    }}
-                    title="Delete Candidate"
-                  >
-                    <IconTrash /> <span>Delete</span>
                   </button>
                 </div>
               </div>
@@ -11875,8 +11718,8 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                       background: ${isLight ? '#64748B' : '#64748B'};
                     }
                   `}</style>
-                  <table style={{ width: '100%', minWidth: 1060, borderCollapse: 'collapse', textAlign: 'left', fontSize: 12 }}>
-                    <thead>
+                  <table style={{ width: '100%', minWidth: 1280, tableLayout: 'fixed', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left', fontSize: 12 }}>
+                    <thead style={{ position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B' }}>
                       <tr style={{
                         backgroundColor: isLight ? '#F1F5F9' : '#1E293B',
                         color: isLight ? '#334155' : '#CBD5E1',
@@ -11885,7 +11728,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                         textTransform: 'uppercase',
                         letterSpacing: '0.5px'
                       }}>
-                        <th style={{ padding: '8px 8px', width: 36, minWidth: 36, maxWidth: 36, textAlign: 'center', position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>
+                        <th style={{ padding: '9px 8px', width: 36, minWidth: 36, maxWidth: 36, textAlign: 'center', position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
                           <input
                             type="checkbox"
                             style={{ cursor: 'pointer', accentColor: '#4A154B' }}
@@ -11899,22 +11742,22 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                             }}
                           />
                         </th>
-                        <th style={{ padding: '8px 10px', width: 175, minWidth: 150, position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Candidate</th>
-                        <th style={{ padding: '8px 10px', width: 165, minWidth: 140, position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Role</th>
-                        <th style={{ padding: '8px 6px', width: 75, minWidth: 70, textAlign: 'center', position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Exp</th>
-                        <th style={{ padding: '8px 10px', width: 220, minWidth: 200, position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>AI Requirement Match</th>
-                        <th style={{ padding: '8px 6px', width: 85, minWidth: 75, textAlign: 'center', position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Match %</th>
-                        <th style={{ padding: '8px 10px', width: 140, minWidth: 120, position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Key Skills</th>
-                        <th style={{ padding: '8px 10px', width: 110, minWidth: 95, position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Location</th>
-                        <th style={{ padding: '8px 6px', width: 75, minWidth: 65, textAlign: 'center', position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Relocate</th>
-                        <th style={{ padding: '8px 6px', width: 75, minWidth: 65, textAlign: 'center', position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Received</th>
-                        <th style={{ padding: '8px 10px', width: 110, minWidth: 95, textAlign: 'center', position: 'sticky', top: 0, zIndex: 10, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap' }}>Actions</th>
+                        <th style={{ padding: '9px 10px', width: 175, minWidth: 175, position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Candidate</th>
+                        <th style={{ padding: '9px 10px', width: 165, minWidth: 165, position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Role</th>
+                        <th style={{ padding: '9px 6px', width: 75, minWidth: 75, textAlign: 'center', position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Exp</th>
+                        <th style={{ padding: '9px 10px', width: 220, minWidth: 220, position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>AI Requirement Match</th>
+                        <th style={{ padding: '9px 6px', width: 85, minWidth: 85, textAlign: 'center', position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Match %</th>
+                        <th style={{ padding: '9px 10px', width: 140, minWidth: 140, position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Key Skills</th>
+                        <th style={{ padding: '9px 10px', width: 110, minWidth: 110, position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Location</th>
+                        <th style={{ padding: '9px 6px', width: 75, minWidth: 75, textAlign: 'center', position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Relocate</th>
+                        <th style={{ padding: '9px 6px', width: 75, minWidth: 75, textAlign: 'center', position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Received</th>
+                        <th style={{ padding: '9px 10px', width: 124, minWidth: 124, textAlign: 'center', position: 'sticky', top: 0, zIndex: 30, backgroundColor: isLight ? '#F1F5F9' : '#1E293B', borderBottom: `2px solid ${isLight ? '#CBD5E1' : '#334155'}`, whiteSpace: 'nowrap', verticalAlign: 'middle' }}>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredCandidates.length === 0 ? (
                         <tr>
-                          <td colSpan={11} style={{ padding: 40, textAlign: 'center', color: C.textSecondary, border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}` }}>
+                          <td colSpan={11} style={{ padding: 40, textAlign: 'center', color: C.textSecondary, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}` }}>
                             {tableCategory === 'app'
                               ? 'No mobile app applications yet. (Mobile application has not been launched yet).'
                               : 'No candidates found matching your filters.'}
@@ -11952,7 +11795,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 }}
                               >
                                 {/* 1. Checkbox — stopPropagation so row click doesn't trigger */}
-                                <td style={{ padding: '6px 8px', textAlign: 'center', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}` }} onClick={e => e.stopPropagation()}>
+                                <td style={{ padding: '6px 8px', textAlign: 'center', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}` }} onClick={e => e.stopPropagation()}>
                                   <input
                                     type="checkbox"
                                     style={{ cursor: 'pointer', accentColor: '#4A154B' }}
@@ -11962,7 +11805,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 2. Candidate: Clean Name + Truncated Auto-Hide Email */}
-                                <td style={{ padding: '6px 10px', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, maxWidth: 175 }}>
+                                <td style={{ padding: '6px 10px', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 175, maxWidth: 175 }}>
                                   <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
                                     <span
                                       onClick={() => {
@@ -12002,7 +11845,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 3. Role (Cleaned, No 'Date:', No numbers) */}
-                                <td style={{ padding: '6px 10px', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, maxWidth: 165, minWidth: 140 }}>
+                                <td style={{ padding: '6px 10px', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 165, maxWidth: 165 }}>
                                   {(() => {
                                     let cleanRole = String(c.role || c.title || '').trim();
                                     const lower = cleanRole.toLowerCase();
@@ -12044,7 +11887,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 4. Experience (Clean number/yrs badge) */}
-                                <td style={{ padding: '6px 6px', textAlign: 'center', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 75, minWidth: 70 }}>
+                                <td style={{ padding: '6px 6px', textAlign: 'center', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 75 }}>
                                   {(() => {
                                     let rawExp = String(c.experience || '').trim();
                                     if (!rawExp || rawExp === '5+ Years' || rawExp.toLowerCase() === 'null') {
@@ -12074,7 +11917,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 5. AI Matched Requirement */}
-                                <td style={{ padding: '6px 10px', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, maxWidth: 210, minWidth: 190 }}>
+                                <td style={{ padding: '6px 10px', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 220, maxWidth: 220 }}>
                                   {(() => {
                                     let matchedJob = c.targetReqId 
                                       ? openJobsList.find(j => String(j.id || '').replace(/^J-/, '') === String(c.targetReqId).replace(/^J-/, ''))
@@ -12180,7 +12023,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 6. Match % */}
-                                <td style={{ padding: '6px 6px', textAlign: 'center', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 85 }}>
+                                <td style={{ padding: '6px 6px', textAlign: 'center', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 85 }}>
                                   {(() => {
                                     let matchedJob = c.targetReqId 
                                       ? openJobsList.find(j => String(j.id || '').replace(/^J-/, '') === String(c.targetReqId).replace(/^J-/, ''))
@@ -12226,7 +12069,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 7. Key Skills */}
-                                <td style={{ padding: '6px 10px', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, maxWidth: 140 }}>
+                                <td style={{ padding: '6px 10px', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 140, maxWidth: 140 }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 3, whiteSpace: 'nowrap', overflow: 'hidden' }}>
                                     {skillsArr.slice(0, 2).map((sk, sIdx) => (
                                       <span
@@ -12266,12 +12109,12 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 8. Location */}
-                                <td style={{ padding: '6px 10px', fontSize: 11.5, color: isLight ? '#334155' : '#CBD5E1', fontWeight: 600, border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, maxWidth: 110, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.location || 'Remote / US'}>
+                                <td style={{ padding: '6px 10px', fontSize: 11.5, color: isLight ? '#334155' : '#CBD5E1', fontWeight: 600, borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 110, maxWidth: 110, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.location || 'Remote / US'}>
                                   {c.location || 'Remote / US'}
                                 </td>
 
                                 {/* 9. Relocation */}
-                                <td style={{ padding: '6px 6px', textAlign: 'center', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 75 }}>
+                                <td style={{ padding: '6px 6px', textAlign: 'center', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 75 }}>
                                   {(() => {
                                     const rel = String(c.relocation || 'Open').trim();
                                     const isOpen = rel.toLowerCase().includes('open') || rel.toLowerCase().includes('yes') || rel.toLowerCase().includes('anywhere');
@@ -12292,7 +12135,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 10. Received Date */}
-                                <td style={{ padding: '6px 6px', textAlign: 'center', fontSize: 11, color: '#64748B', whiteSpace: 'nowrap', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 75 }}>
+                                <td style={{ padding: '6px 6px', textAlign: 'center', fontSize: 11, color: '#64748B', whiteSpace: 'nowrap', borderRight: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 75 }}>
                                   {(() => {
                                     const raw = c.createdAt || c.resumeUploadDate || c.timestamp
                                     if (raw) {
@@ -12306,7 +12149,7 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                                 </td>
 
                                 {/* 11. Actions: Resume button + More Actions (Chat removed per user mandate) */}
-                                <td style={{ padding: '5px 8px', textAlign: 'center', position: 'relative', border: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 110 }} onClick={e => e.stopPropagation()}>
+                                <td style={{ padding: '5px 8px', textAlign: 'center', position: 'relative', borderBottom: `1px solid ${isLight ? '#CBD5E1' : '#334155'}`, width: 124 }} onClick={e => e.stopPropagation()}>
                                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                     <button
                                       type="button"
