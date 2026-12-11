@@ -13,13 +13,21 @@ import {
 // Clean helper to highlight key phrases, labels, years of experience, and technical terms inside JD text
 const JD_HIGHLIGHT_RX = /(\b\d+\s*(?:\+|-\s*\d+)?\s*(?:years?|yrs?)\b|\b(?:SQL|MSSQL|MS SQL|MySQL|PostgreSQL|Oracle|NoSQL|MongoDB|Snowflake|Redshift|\.NET\s*Core|\.NET|ASP\.NET|C#|C\+\+|Java\b|Python|JavaScript|TypeScript|React|Angular|Vue|Node\.js|Next\.js|Spring\s*Boot|AWS|Azure|GCP|Docker|Kubernetes|Terraform|CI\/CD|DevOps|Jenkins|Git|JIRA|Agile|Scrum|Kanban|PMBOK|PMO|BRD|FRD|RTM|UAT|SDLC|REST\s*APIs?|GraphQL|Microservices|SAML|SSO|OAuth2?|IIS|Linux|Windows\s*Server|Power\s*BI|Tableau|SSIS|SSRS|SharePoint|ServiceNow|Salesforce|Workday|SAP|HIPAA|WCAG|508|HL7|FHIR|EHR|EDI|HL7|QA|Selenium|Playwright|Postman)\b)/gi;
 
+function isUppercaseSubheadingLine(line = '') {
+  const t = String(line || '').trim();
+  if (t.length < 6 || t.length > 90) return false;
+  if (/^[A-Z][A-Z0-9\s/,&()\-]{5,}:?$/.test(t)) return true;
+  if (/^(?:knowledge,?\s*skills(?:\s+and\s+abilities)?(?:\s*\/\s*competencies)?|required\s+qualifications(?:\s*&\s*skills)?|preferred\s+qualifications(?:\s*&\s*skills)?|minimum\s+qualifications|desired\s+skills|duties\s*&\s*responsibilities|technical\s+skills)\s*:?$/i.test(t)) return true;
+  return false;
+}
+
 function renderHighlightedJdLine(line) {
   if (!line || typeof line !== 'string') return line;
   const trimmed = line.trim();
 
-  // Check for "Label: rest of line" structure (up to 48 chars label)
+  // Check for "Label: rest of line" structure (up to 64 chars label)
   const colonIdx = trimmed.indexOf(':');
-  if (colonIdx > 1 && colonIdx <= 48 && !/^https?:/i.test(trimmed)) {
+  if (colonIdx > 1 && colonIdx <= 64 && !/^https?:/i.test(trimmed)) {
     const labelPart = trimmed.slice(0, colonIdx + 1);
     const bodyPart = trimmed.slice(colonIdx + 1);
     return (
@@ -498,9 +506,28 @@ export default function JobDescriptionView({
               }}
             >
               {ast.responsibilities.map((resp, idx) => (
-                <li key={idx} style={{ marginBottom: 11 }}>
-                  {renderHighlightedJdLine(resp)}
-                </li>
+                isUppercaseSubheadingLine(resp) ? (
+                  <li
+                    key={idx}
+                    style={{
+                      listStyleType: 'none',
+                      marginLeft: -20,
+                      marginTop: idx === 0 ? 4 : 18,
+                      marginBottom: 8,
+                      fontWeight: 700,
+                      fontSize: 13,
+                      color: '#0f172a',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.03em'
+                    }}
+                  >
+                    {resp}
+                  </li>
+                ) : (
+                  <li key={idx} style={{ marginBottom: 11 }}>
+                    {renderHighlightedJdLine(resp)}
+                  </li>
+                )
               ))}
             </ul>
           </section>
@@ -533,9 +560,28 @@ export default function JobDescriptionView({
               }}
             >
               {ast.requiredSkills.map((req, idx) => (
-                <li key={idx} style={{ marginBottom: 11 }}>
-                  {renderHighlightedJdLine(req)}
-                </li>
+                isUppercaseSubheadingLine(req) ? (
+                  <li
+                    key={idx}
+                    style={{
+                      listStyleType: 'none',
+                      marginLeft: -20,
+                      marginTop: idx === 0 ? 4 : 18,
+                      marginBottom: 8,
+                      fontWeight: 700,
+                      fontSize: 13,
+                      color: '#0f172a',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.03em'
+                    }}
+                  >
+                    {req}
+                  </li>
+                ) : (
+                  <li key={idx} style={{ marginBottom: 11 }}>
+                    {renderHighlightedJdLine(req)}
+                  </li>
+                )
               ))}
             </ul>
           </section>
@@ -568,9 +614,28 @@ export default function JobDescriptionView({
               }}
             >
               {ast.preferredSkills.map((pref, idx) => (
-                <li key={idx} style={{ marginBottom: 11 }}>
-                  {renderHighlightedJdLine(pref)}
-                </li>
+                isUppercaseSubheadingLine(pref) ? (
+                  <li
+                    key={idx}
+                    style={{
+                      listStyleType: 'none',
+                      marginLeft: -20,
+                      marginTop: idx === 0 ? 4 : 18,
+                      marginBottom: 8,
+                      fontWeight: 700,
+                      fontSize: 13,
+                      color: '#0f172a',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.03em'
+                    }}
+                  >
+                    {pref}
+                  </li>
+                ) : (
+                  <li key={idx} style={{ marginBottom: 11 }}>
+                    {renderHighlightedJdLine(pref)}
+                  </li>
+                )
               ))}
             </ul>
           </section>

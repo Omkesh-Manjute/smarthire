@@ -333,6 +333,9 @@ export function cleanJobTitleWithPositionNumber(title = '', job = {}) {
 /**
  * Strips legacy emojis and decorative Unicode symbols (Rule 1 & Rule 8 compliance)
  */
+const US_STATE_ABBR_RX_SRC = 'AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY';
+const US_STATE_NAME_RX_SRC = 'Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|District\\s+of\\s+Columbia|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New\\s+Hampshire|New\\s+Jersey|New\\s+Mexico|New\\s+York|North\\s+Carolina|North\\s+Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode\\s+Island|South\\s+Carolina|South\\s+Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West\\s+Virginia|Wisconsin|Wyoming';
+
 // Comprehensive helper to scrub client/agency names and confidential metadata from candidate-facing JD text
 export function scrubConfidentialClientInfo(rawText = '', jobMeta = {}) {
   let out = String(rawText || '');
@@ -360,15 +363,31 @@ export function scrubConfidentialClientInfo(rawText = '', jobMeta = {}) {
     out = out.replace(new RegExp(`\\b${esc}\\b`, 'gi'), 'our Direct Client');
   }
 
-  // Known state / government agency acronyms and multi-word agency names
+  // Known state / government agency acronyms and multi-word chained agency phrases (e.g. "The NC Department of Health and Human Services Division of Public Health")
+  const agencyHeadWords = '(?:Department|Dept\\.?|Division|Bureau|Board|Commission|Elections\\s+Commission|Office|Authority|Agency|Administration)';
+  const stopLookahead = '(?=\\s+(?:is\\s+seeking|are\\s+seeking|is\\s+looking|are\\s+looking|seeks|needs|requires|has|will|to\\s+support)|[.,;\\n\\r]|$)';
+  const chainedAgencyRx = new RegExp(
+    `(?:\\bThe\\s+)?(?:State\\s+of\\s+)?(?:(${US_STATE_NAME_RX_SRC}|${US_STATE_ABBR_RX_SRC})\\s+)?${agencyHeadWords}\\s+of\\s+[A-Za-z0-9&\\s,'’\\/-]{2,70}?(?:\\s+${agencyHeadWords}\\s+of\\s+[A-Za-z0-9&\\s,'’\\/-]{2,60}?)*${stopLookahead}`,
+    'gi'
+  );
+
   out = out
-    .replace(/\b(?:Client\s*Info|Client\s*Name|End\s*Client|Client\s*\/\s*Agency|Agency)\s*:?\s*[^\n\r;]+/gi, '')
-    .replace(/\b(?:VDOT|VDH|NCDOT|NCDIT|NC\s*DHHS(?:-PH)?|NCDHHS(?:-PH)?|NC\s*FAST|DHHS|VRS|ETF|IN-?IDOH|IDOH|WEC|GDHS|TN\s*DOH|TN\s*DOE|OCFS|NYSED|CalPERS|TxDOT|FDOT)\b/gi, 'the Client')
-    .replace(/\b(?:Indiana|Wisconsin|North Carolina|Virginia|Georgia|Tennessee|Ohio|Texas|Florida|California|New York|Illinois|Pennsylvania|Maryland|South Carolina|Michigan|Minnesota)\s+(?:Department|Dept\.?|Board|Commission|Elections\s+Commission|Division|Office|Authority|Agency)\s+(?:of\s+[A-Za-z&\s,-]{2,45})?/gi, 'the Direct Client')
+    .replace(/\b(?:Client\s*Info|Client\s*Name|End\s*Client|Client\s*\/\s*Agency|Agency)\s*:?\s*[^\n\r;.]+?(?=\s+(?:Note|Description|Work|Interview|Start|End|Submission|Position|Duration|Location)\b|[.;\n\r]|$)/gi, '')
+    .replace(/\b(?:VDOT|VDH|NCDOT|NCDIT|NC\s*DHHS(?:-PH)?|NCDHHS(?:-PH)?|NC\s*FAST|DHHS|VRS|ETF|IN-?IDOH|IDOH|WEC|GDHS|TN\s*DOH|TN\s*DOE|OCFS|NYSED|CalPERS|TxDOT|FDOT)\b/gi, 'our Direct Client')
+    .replace(chainedAgencyRx, (fullMatch, matchedState) => {
+      const st = matchedState ? matchedState.trim() : '';
+      const startsWithThe = /^the\s+/i.test(fullMatch);
+      if (st) {
+        return startsWithThe ? `Our ${st} Direct Client` : `our ${st} Direct Client`;
+      }
+      return startsWithThe ? 'Our Direct Client' : 'our Direct Client';
+    })
     .replace(/\bat\s+(?:the\s+Client|our\s+Direct\s+Client)\s+Headquarters\b/gi, 'at the Client Headquarters')
-    .replace(/\(\s*the Client\s*\)|\(\s*our Direct Client\s*\)/gi, '')
+    .replace(/\(\s*(?:the|our)(?:\s+[A-Za-z]+)?\s*Direct\s*Client\s*\)|\(\s*the\s+Client\s*\)/gi, '')
+    .replace(/\b(?:The|the)\s+(Our|our)(?:\s+(?:[A-Z]{2}|[A-Z][a-z]+))?\s+Direct\s+Client\b/g, (m, pronoun) => m.replace(/^(?:The|the)\s+/, ''))
+    .replace(/(?:^\s*|(?<=[.!?]\s+))our(?=\s+(?:[A-Z]{2}|[A-Za-z]+\s+)?Direct\s+Client\b)/g, 'Our')
     // Scrub submission deadline, req ID, and rate mentions
-    .replace(/\b(?:Submission\s*deadline|Requisition\s*ID|Req\s*#?|Req\s*ID|Target\s*Rate|Bill\s*Rate|Pay\s*Rate)\s*:?\s*[^\n\r;•]+/gi, '')
+    .replace(/\b(?:Submission\s*deadline|Requisition\s*ID|Req\s*#?|Req\s*ID|Target\s*Rate|Bill\s*Rate|Pay\s*Rate)\s*:?\s*[^\n\r;•]+?(?=\s+(?:Note|Description|Work|Interview|Start|End|Client|Position|Duration|Location)\b|[.;\n\r•]|$)/gi, '')
     .replace(/\$\s*\d+(?:\.\d{1,2})?\s*\/\s*hr(?:\s*\([^)]*\))?/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim();

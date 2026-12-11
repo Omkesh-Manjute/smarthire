@@ -660,7 +660,9 @@ export default function MonsterSourcingModule({
   const [toastMessage, setToastMessage] = useState(null)
   const [copiedField, setCopiedField] = useState(null)
 
-  // Active Recruiter Email
+  // Active Recruiter Email + Saved Email Signature Loader
+  const [savedSignature, setSavedSignature] = useState('')
+  const [savedDisplayName, setSavedDisplayName] = useState('')
   const activeUserEmail = useMemo(() => {
     if (currentUser?.email) return currentUser.email.toLowerCase().trim()
     try {
@@ -1397,8 +1399,24 @@ export default function MonsterSourcingModule({
     setTimeout(() => setCopiedField(null), 2000)
   }
 
+  // Load recruiter's full saved signature from backend email configuration
+  useEffect(() => {
+    if (!activeUserEmail) return
+    let cancelled = false
+    fetch(`/api/recruiter/email-config?email=${encodeURIComponent(activeUserEmail)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!cancelled && data && data.success && data.config) {
+          if (data.config.signature !== undefined) setSavedSignature(String(data.config.signature || '').trim())
+          if (data.config.displayName) setSavedDisplayName(String(data.config.displayName || '').trim())
+        }
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [activeUserEmail])
+
   // ─── 11. Open Dedicated In-App Direct Outreach Email Modal with Rich Formatted JD ──
-  const handleOpenEmailModal = (cand) => {
+  const handleOpenEmailModal = async (cand) => {
     if (!cand) return
     setOutreachCandidate(cand)
     const rawTitle = currentJob?.title || cand.title || 'Technical Specialist'
@@ -1406,6 +1424,24 @@ export default function MonsterSourcingModule({
     // Prefer rawDescription when available so AST parses cleanly from original source without double overview blocks
     const rawSourceText = currentJob?.rawDescription || currentJob?.description || currentJob?.fullDescription || ''
     const ast = parseJobDescriptionToAST(rawSourceText, currentJob || {})
+
+    // Fetch saved recruiter signature on demand if not yet loaded
+    let effectiveSignature = savedSignature
+    let effectiveDisplayName = savedDisplayName
+    if (!effectiveSignature && activeUserEmail) {
+      try {
+        const sigRes = await fetch(`/api/recruiter/email-config?email=${encodeURIComponent(activeUserEmail)}`)
+        if (sigRes.ok) {
+          const sigData = await sigRes.json()
+          if (sigData?.success && sigData?.config) {
+            effectiveSignature = String(sigData.config.signature || '').trim()
+            effectiveDisplayName = String(sigData.config.displayName || '').trim()
+            if (effectiveSignature) setSavedSignature(effectiveSignature)
+            if (effectiveDisplayName) setSavedDisplayName(effectiveDisplayName)
+          }
+        }
+      } catch (_) {}
+    }
 
     // Resolve clear work arrangement (Remote / Hybrid / Onsite) for Subject Line
     const rawModeText = `${currentJob?.workMode || ''} ${ast?.meta?.workMode || ''} ${rawSourceText}`.toLowerCase()
@@ -1440,11 +1476,11 @@ export default function MonsterSourcingModule({
     // Strictly build top Summary Box with ONLY candidate-safe highlights: Title, Duration, Location, Work Mode, Interview Type
     // ZERO Client / Agency Name, ZERO Rate, ZERO Requisition ID, ZERO Submission Deadline
     const boxRows = [
-      { label: 'Position Title', value: scrubbedTitle, accent: true },
-      ...(durationVal ? [{ label: 'Duration', value: durationVal, accent: false }] : []),
-      ...(resolvedLocation ? [{ label: 'Location', value: resolvedLocation, accent: true }] : []),
-      ...(resolvedWorkMode ? [{ label: 'Work Mode', value: resolvedWorkMode, accent: true }] : []),
-      ...(ast?.meta?.interviewType ? [{ label: 'Interview Type', value: scrub(ast.meta.interviewType), accent: false }] : [])
+      { label: 'Position Title', value: scrubbedTitle },
+      ...(durationVal ? [{ label: 'Duration', value: durationVal }] : []),
+      ...(resolvedLocation ? [{ label: 'Location', value: resolvedLocation }] : []),
+      ...(resolvedWorkMode ? [{ label: 'Work Mode', value: resolvedWorkMode }] : []),
+      ...(ast?.meta?.interviewType ? [{ label: 'Interview Type', value: scrub(ast.meta.interviewType) }] : [])
     ]
 
     const isConfidentialLine = (line = '') =>
@@ -1468,37 +1504,67 @@ export default function MonsterSourcingModule({
         .trim()
     )
 
+    const isEmailSubheadingLine = (line = '') => {
+      const t = String(line || '').trim()
+      if (t.length < 6 || t.length > 90) return false
+      if (/^[A-Z][A-Z0-9\s/,&()\-]{5,}:?$/.test(t)) return true
+      if (/^(?:knowledge,?\s*skills(?:\s+and\s+abilities)?(?:\s*\/\s*competencies)?|required\s+qualifications(?:\s*&\s*skills)?|preferred\s+qualifications(?:\s*&\s*skills)?|minimum\s+qualifications|desired\s+skills|duties\s*&\s*responsibilities|responsibilities)\s*:?$/i.test(t)) return true
+      return false
+    }
+
+    // Build Signature (exact saved recruiter signature from Settings / email_configs.json)
+    const recName = effectiveDisplayName || String(currentUser?.name || '').trim() || 'Omkesh Manjute'
+    const fallbackSignature = `Best regards,\n${recName}\n${activeUserEmail}`
+    const finalSignatureText = effectiveSignature || fallbackSignature
+
+    const formatSignatureHtml = (sigStr = '') => {
+      const lines = String(sigStr || '').split(/\r?\n/)
+      const hasSalutation = /^\s*(?:with\s*regards|best\s*regards|thanks|warm\s*regards|regards|sincerely)/i.test(lines[0] || '')
+      const prefixLine = hasSalutation ? '' : '<div style="margin-bottom:4px; color:#334155;">Best regards,</div>'
+      const bodyLines = lines.map((rawLine, idx) => {
+        const trimmed = rawLine.trim()
+        if (!trimmed) return '<div style="height:6px;"></div>'
+        let escaped = escapeHtml(trimmed)
+          .replace(/(https?:\/\/[^\s<]+)/gi, '<a href="$1" style="color:#2563EB; text-decoration:none;">$1</a>')
+          .replace(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '<a href="mailto:$1" style="color:#2563EB; text-decoration:none;">$1</a>')
+        const isNameLine = (idx === 0 && !hasSalutation) || (idx <= 2 && hasSalutation && idx > 0)
+        return `<div style="${isNameLine ? 'font-weight:700; color:#0F172A;' : 'color:#334155;'} line-height:1.55;">${escaped}</div>`
+      }).join('')
+      return `<div style="margin-top:18px; padding-top:12px; border-top:1px solid #E2E8F0; font-size:13px;">${prefixLine}${bodyLines}</div>`
+    }
+
     // Plain-text version (bordered Position Overview box + real structured JD only)
+    const formatPlainList = (items = []) => items.map((item, idx) =>
+      isEmailSubheadingLine(item) ? `${idx > 0 ? '\n' : ''}${item}` : `• ${item}`
+    ).join('\n')
+
     const textSections = []
     if (boxRows.length > 0) {
       const boxLines = boxRows.map(r => `  • ${r.label}: ${r.value}`).join('\n')
-      textSections.push(`+--------------------------------------------------+\n  POSITION OVERVIEW\n${boxLines}\n+--------------------------------------------------+`)
+      textSections.push(`+--------------------------------------------------+\n  POSITION SUMMARY\n${boxLines}\n+--------------------------------------------------+`)
     }
     if (cleanSummaryText) {
       textSections.push(`ABOUT THE ROLE\n${cleanSummaryText}`)
     }
     if (safeResponsibilities.length > 0) {
-      textSections.push('KEY ROLES & RESPONSIBILITIES\n' + safeResponsibilities.map(r => `• ${r}`).join('\n'))
+      textSections.push('KEY ROLES & RESPONSIBILITIES\n' + formatPlainList(safeResponsibilities))
     }
     if (safeReqSkills.length > 0) {
-      textSections.push('REQUIRED QUALIFICATIONS & SKILLS\n' + safeReqSkills.map(s => `• ${s}`).join('\n'))
+      textSections.push('REQUIRED QUALIFICATIONS & SKILLS\n' + formatPlainList(safeReqSkills))
     }
     if (safePrefSkills.length > 0) {
-      textSections.push('PREFERRED QUALIFICATIONS\n' + safePrefSkills.map(s => `• ${s}`).join('\n'))
+      textSections.push('PREFERRED QUALIFICATIONS\n' + formatPlainList(safePrefSkills))
     }
 
-    const recName = String(currentUser?.name || '').trim() || 'Omkesh Manjute'
-    const matchedSkillsPreview = (cand.skills || [])
-      .map(safeSkillLabel)
-      .filter(s => s && !/enterprise architecture|systems design|software engineering/i.test(s))
-      .slice(0, 3)
-      .join(', ')
+    const plainSignaturePrefix = /^\s*(?:with\s*regards|best\s*regards|thanks|warm\s*regards|regards|sincerely)/i.test(finalSignatureText)
+      ? ''
+      : 'Best regards,\n'
 
     const draftedBody = `Hi ${cand.name},
 
 I hope this email finds you well.
 
-I wanted to reach out regarding an immediate ${resolvedWorkMode} opening for ${scrubbedTitle}${resolvedLocation ? ` in ${resolvedLocation}` : ''}${matchedSkillsPreview ? `, given your experience with ${matchedSkillsPreview}` : ''}.
+I wanted to reach out regarding an immediate ${resolvedWorkMode} opening for a ${scrubbedTitle} role${resolvedLocation ? ` in ${resolvedLocation}` : ''} that aligns closely with your background.
 
 ${textSections.join('\n\n')}
 
@@ -1506,22 +1572,30 @@ If you are interested and available, please reply with your updated resume, best
 
 Looking forward to hearing from you.
 
-Best regards,
-${recName}
-${activeUserEmail}`
+${plainSignaturePrefix}${finalSignatureText}`
 
     // Format bold keywords/lead-ins cleanly inside HTML email without inventing words
     const formatEmailLineHtml = (rawStr = '') => {
       const esc = escapeHtml(rawStr.trim())
       const colonIdx = esc.indexOf(':')
       let withLabel = esc
-      if (colonIdx > 1 && colonIdx <= 44 && !/^https?:/i.test(esc)) {
+      if (colonIdx > 1 && colonIdx <= 64 && !/^https?:/i.test(esc)) {
         withLabel = `<strong style="color:#0F172A;">${esc.slice(0, colonIdx + 1)}</strong>${esc.slice(colonIdx + 1)}`
       }
       return withLabel.replace(
         /(\b\d+\s*(?:\+|-\s*\d+)?\s*(?:years?|yrs?)\b|\b(?:SQL|MSSQL|MS SQL|MySQL|PostgreSQL|Oracle|NoSQL|Snowflake|\.NET\s*Core|\.NET|ASP\.NET|C#|Java\b|Python|JavaScript|TypeScript|React|Angular|Node\.js|AWS|Azure|GCP|Docker|Kubernetes|Terraform|CI\/CD|DevOps|JIRA|Agile|Scrum|PMBOK|PMO|BRD|FRD|RTM|UAT|SDLC|REST\s*APIs?|Microservices|SAML|SSO|IIS|Linux|Windows\s*Server|Power\s*BI|Tableau|SharePoint|ServiceNow|Salesforce|HIPAA|WCAG|HL7|Selenium|Postman)\b)/gi,
         '<strong style="color:#0F172A;">$1</strong>'
       )
+    }
+
+    const renderEmailBulletListHtml = (items = []) => {
+      const liHtml = items.map((item, idx) => {
+        if (isEmailSubheadingLine(item)) {
+          return `<li style="list-style:none; margin-left:-20px; margin-top:${idx === 0 ? '4px' : '16px'}; margin-bottom:8px; font-size:12.5px; font-weight:700; color:#0F172A; text-transform:uppercase; letter-spacing:0.03em;">${escapeHtml(item)}</li>`
+        }
+        return `<li style="margin-bottom:8px; line-height:1.68;">${formatEmailLineHtml(item)}</li>`
+      }).join('')
+      return `<ul style="margin:0 0 14px 0; padding-left:20px;">${liHtml}</ul>`
     }
 
     // Split long summary paragraphs cleanly so Gmail/Outlook renders readable spacing
@@ -1532,10 +1606,10 @@ ${activeUserEmail}`
           .map(p => p.trim())
           .filter(Boolean)
           .map(p => {
-            if (/^[A-Z][A-Z0-9\s/,&()-]{6,}:?$/.test(p)) {
-              return `<div style="margin:10px 0 4px 0; font-size:12.5px; font-weight:700; color:#0F172A; text-transform:uppercase; letter-spacing:0.03em;">${escapeHtml(p.replace(/:+$/, ''))}</div>`
+            if (isEmailSubheadingLine(p)) {
+              return `<div style="margin:14px 0 6px 0; font-size:12.5px; font-weight:700; color:#0F172A; text-transform:uppercase; letter-spacing:0.03em;">${escapeHtml(p)}</div>`
             }
-            return `<p style="margin:0 0 10px 0; line-height:1.7; color:#334155;">${formatEmailLineHtml(p)}</p>`
+            return `<p style="margin:0 0 10px 0; line-height:1.72; color:#334155;">${formatEmailLineHtml(p)}</p>`
           })
           .join('')
       : ''
@@ -1568,15 +1642,15 @@ ${activeUserEmail}`
     const draftedHtml = `<div style="font-family:'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; font-size:13.5px; line-height:1.7; color:#1E293B;">
   <p style="margin:0 0 10px 0;">Hi <strong>${escapeHtml(cand.name)}</strong>,</p>
   <p style="margin:0 0 10px 0;">I hope this email finds you well.</p>
-  <p style="margin:0 0 12px 0;">I wanted to reach out regarding an immediate <strong>${escapeHtml(resolvedWorkMode)}</strong> opening for <strong>${escapeHtml(scrubbedTitle)}</strong>${resolvedLocation ? ` in <strong>${escapeHtml(resolvedLocation)}</strong>` : ''}${matchedSkillsPreview ? `, given your experience with <strong>${escapeHtml(matchedSkillsPreview)}</strong>` : ''}.</p>
+  <p style="margin:0 0 12px 0;">I wanted to reach out regarding an immediate <strong>${escapeHtml(resolvedWorkMode)}</strong> opening for a <strong>${escapeHtml(scrubbedTitle)}</strong> role${resolvedLocation ? ` in <strong>${escapeHtml(resolvedLocation)}</strong>` : ''} that aligns closely with your background.</p>
   ${summaryBoxHtml}
   ${summaryParagraphsHtml ? `<div style="${headingStyle}">About the Role</div>${summaryParagraphsHtml}` : ''}
-  ${safeResponsibilities.length > 0 ? `<div style="${headingStyle}">Key Roles &amp; Responsibilities</div><ul style="margin:0 0 14px 0; padding-left:20px;">${safeResponsibilities.map(r => `<li style="margin-bottom:7px; line-height:1.65;">${formatEmailLineHtml(r)}</li>`).join('')}</ul>` : ''}
-  ${safeReqSkills.length > 0 ? `<div style="${headingStyle}">Required Qualifications &amp; Skills</div><ul style="margin:0 0 14px 0; padding-left:20px;">${safeReqSkills.map(s => `<li style="margin-bottom:7px; line-height:1.65;">${formatEmailLineHtml(s)}</li>`).join('')}</ul>` : ''}
-  ${safePrefSkills.length > 0 ? `<div style="${headingStyle}">Preferred Qualifications</div><ul style="margin:0 0 14px 0; padding-left:20px;">${safePrefSkills.map(s => `<li style="margin-bottom:7px; line-height:1.65;">${formatEmailLineHtml(s)}</li>`).join('')}</ul>` : ''}
+  ${safeResponsibilities.length > 0 ? `<div style="${headingStyle}">Key Roles &amp; Responsibilities</div>${renderEmailBulletListHtml(safeResponsibilities)}` : ''}
+  ${safeReqSkills.length > 0 ? `<div style="${headingStyle}">Required Qualifications &amp; Skills</div>${renderEmailBulletListHtml(safeReqSkills)}` : ''}
+  ${safePrefSkills.length > 0 ? `<div style="${headingStyle}">Preferred Qualifications</div>${renderEmailBulletListHtml(safePrefSkills)}` : ''}
   <p style="margin:16px 0 10px 0;">If you are interested and available, please reply with your <strong>updated resume</strong>, <strong>best contact number</strong>, and <strong>availability for an interview</strong>.</p>
-  <p style="margin:0 0 12px 0;">Looking forward to hearing from you.</p>
-  <p style="margin:0;">Best regards,<br/><strong>${escapeHtml(recName)}</strong><br/>${escapeHtml(activeUserEmail)}</p>
+  <p style="margin:0 0 10px 0;">Looking forward to hearing from you.</p>
+  ${formatSignatureHtml(finalSignatureText)}
 </div>`
 
     setOutreachEmailBody(draftedBody)
