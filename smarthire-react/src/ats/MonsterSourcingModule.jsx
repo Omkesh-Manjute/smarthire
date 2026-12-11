@@ -242,7 +242,45 @@ export function isJobActive(job) {
   return true
 }
 
-// Enterprise-Grade Boolean Search Evaluator (Parses AND, OR, NOT, Quoted phrases, Parentheses across candidate resume & profile)
+function sanitizeCandidateTitle(rawTitle = '', resumeSrc = '', cleanSkills = []) {
+  const raw = String(rawTitle || '').trim()
+  const isNoisy = !raw || raw === 'Senior Specialist' || raw.includes('undefined') ||
+    /https?:\/\/|linkedin\.com|mailto:|@/i.test(raw) ||
+    /^(?:linkedin|email|e-mail|phone|mobile|cell|contact|name|github|portfolio)\s*:/i.test(raw) ||
+    /^[\d\s()+\-.]{7,}$/.test(raw)
+  if (!isNoisy) return raw
+
+  const src = String(resumeSrc || '').slice(0, 1200)
+  const asMatch = src.match(/\b(?:experience\s+as\s+(?:a|an)\s+|working\s+as\s+(?:a|an)\s+)([A-Z][A-Za-z0-9/&\s.-]{3,48}?)(?=\s+(?:with|in|at|for|across|and|,|\.|\n|$))/i)
+  if (asMatch && asMatch[1]) return asMatch[1].trim()
+  const roleMatch = src.match(/\b((?:Senior|Lead|Principal|Sr\.?|Jr\.?|Staff)?\s*(?:Big\s+Data\s+Engineer|Data\s+Engineer|Business\s+Systems?\s+Analyst|Senior\s+Business\s+Analyst|Business\s+Analyst|Full[\s-]*Stack\s+Developer|Software\s+Engineer|Java\s+Developer|\.NET\s+Developer|QA\s+Analyst|Scrum\s+Master|Project\s+Manager|Cloud\s+Engineer|DevOps\s+Engineer))\b/i)
+  if (roleMatch && roleMatch[1]) return roleMatch[1].trim()
+  return cleanSkills.length > 0 ? `${cleanSkills[0]} Specialist` : 'Technical Specialist'
+}
+
+function buildStrictPhraseRegexClient(phrase = '') {
+  const cleaned = String(phrase || '')
+    .toLowerCase()
+    .replace(/\s*[-–—#:]\s*(?:req|requisition|id|no)?\s*\d+.*$/i, '')
+    .replace(/[^a-z0-9\s.#+-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return null
+  const words = cleaned.split(' ').filter(Boolean)
+  if (words.length === 0) return null
+  const wordPatterns = words.map(w => {
+    const esc = escapeRegexClient(w)
+    if (/^[a-z]{4,}$/.test(w)) {
+      const stem = w.endsWith('s') ? escapeRegexClient(w.slice(0, -1)) : esc
+      return `${stem}s?`
+    }
+    return esc
+  })
+  const joiner = wordPatterns.join('[\\s,/\\-]+')
+  return new RegExp(`(?:^|[^a-z0-9])${joiner}(?:$|[^a-z0-9])`, 'i')
+}
+
+// Enterprise-Grade Boolean Search Evaluator (Strict contiguous quoted phrases + AND, OR, NOT, Parentheses)
 export function evaluateBooleanQuery(query, cand) {
   if (!query || !query.trim()) return true
   if (!cand) return false
@@ -279,31 +317,17 @@ export function evaluateBooleanQuery(query, cand) {
   const termMap = new Map()
   let termCounter = 0
 
-  // 1. Quoted exact phrases: "..."
+  // 1. Strict contiguous quoted phrases: "..." (NEVER matches unrelated scattered words)
   expr = expr.replace(/"([^"]+)"/g, (match, term) => {
     const key = `__T${termCounter++}__`
     const termClean = term.toLowerCase().trim()
-    let found = termClean.length > 0 && fullText.includes(termClean)
-
-    // Resilient fallback: If quoted phrase has noise (dashes, numbers like "- 494", brackets)
-    // and exact string match fails, check if the core significant words match
-    if (!found && termClean.length > 0) {
-      const sanitizedPhrase = termClean
-        .replace(/\s*[-–—#:]\s*(req|requisition|id|no)?\s*\d+.*$/i, '')
-        .replace(/[^a-z0-9\s]/g, ' ')
-        .trim()
-      if (sanitizedPhrase.length > 0 && fullText.includes(sanitizedPhrase)) {
-        found = true
-      } else {
-        const significantTokens = sanitizedPhrase.split(/\s+/).filter(w => w.length >= 4 && !/^\d+$/.test(w))
-        if (significantTokens.length >= 2) {
-          const matchCount = significantTokens.filter(t => fullText.includes(t)).length
-          if (matchCount >= Math.min(2, significantTokens.length)) {
-            found = true
-          }
-        }
-      }
-    }
+    const rx = buildStrictPhraseRegexClient(termClean)
+    const found = Boolean(
+      termClean.length > 0 && (
+        (rx && rx.test(fullText)) ||
+        (!rx && fullText.includes(termClean))
+      )
+    )
 
     termMap.set(key, found)
     return key
@@ -314,7 +338,14 @@ export function evaluateBooleanQuery(query, cand) {
     if (match === '&&' || match === '||' || match.startsWith('__T')) return match
     const key = `__T${termCounter++}__`
     const termClean = match.toLowerCase().trim()
-    const found = termClean.length > 0 && fullText.includes(termClean)
+    let found = false
+    if (termClean.length > 0) {
+      if (/^[a-z0-9]{1,8}$/.test(termClean)) {
+        found = new RegExp(`(?:^|[^a-z0-9])${escapeRegexClient(termClean)}(?:$|[^a-z0-9])`, 'i').test(fullText)
+      } else {
+        found = fullText.includes(termClean)
+      }
+    }
     termMap.set(key, found)
     return key
   })
@@ -638,6 +669,7 @@ export default function MonsterSourcingModule({
   const [isLoadingResume, setIsLoadingResume] = useState(false)
   const [showLocationSuggestions, setShowLocationSuggestions] = useState(false)
   const [serverResumeMatchIds, setServerResumeMatchIds] = useState(null)
+  const [serverBooleanMatchIds, setServerBooleanMatchIds] = useState(null)
 
   // ─── 5. In-App Outreach Email Modal State ──────────────────────────────────
   const [showEmailModal, setShowEmailModal] = useState(false)
@@ -910,10 +942,12 @@ export default function MonsterSourcingModule({
             ? rawSkills.map(safeSkillLabel).filter(Boolean)
             : (typeof rawSkills === 'string' ? rawSkills.split(/[,;|]/).map(s => s.trim()).filter(Boolean) : ['Software Engineering'])
 
+          const cleanTitle = sanitizeCandidateTitle(c.role || c.jobTitle, `${c.summary || ''} ${c.resumeSnippet || ''} ${c.resumeText || ''}`, cleanSkills)
+
           list.push({
             id: String(c.id || c.candidateId || `cand-${Date.now()}-${Math.random().toString(36).substring(7)}`),
             name: name || email.split('@')[0],
-            title: c.role || c.jobTitle || 'Technical Specialist',
+            title: cleanTitle,
             company: c.client || c.matchedJobClient || 'Independent Enterprise',
             location: c.location || c.currentLocation || 'United States',
             updatedRecency: c.assignedOn || 'Recent',
@@ -926,7 +960,7 @@ export default function MonsterSourcingModule({
             rate: c.payRate || c.expectedRate || '$75/hr',
             experience: c.experience || '6+ Years',
             skills: cleanSkills.length > 0 ? cleanSkills : ['Enterprise Architecture', 'Systems Design'],
-            currentRole: `${c.role || c.jobTitle || 'Technical Specialist'}, ${c.client || 'Enterprise'}`,
+            currentRole: `${cleanTitle}, ${c.client || 'Enterprise'}`,
             previousRole: 'Senior Contributor',
             summary: c.summary || '',
             relocation: c.relocation ?? c.openToRelocation ?? false,
@@ -944,13 +978,15 @@ export default function MonsterSourcingModule({
     return list
   }, [allCandidatesPool])
 
-  // Server-backed full-text resume search for Location & Skills filters
+  // Server-backed full-text resume search for Location, Skills, AND Strict Boolean Query
   useEffect(() => {
     const loc = filterLocation.trim()
     const sk = filterSkills.trim()
     const msk = filterMustSkills.trim()
-    if (loc.length < 2 && sk.length < 2 && msk.length < 2) {
+    const boolQ = (useBooleanFilter && activeBooleanQuery.trim()) ? activeBooleanQuery.trim() : ''
+    if (loc.length < 2 && sk.length < 2 && msk.length < 2 && boolQ.length < 2) {
       setServerResumeMatchIds(null)
+      setServerBooleanMatchIds(null)
       return
     }
     let cancelled = false
@@ -960,19 +996,29 @@ export default function MonsterSourcingModule({
         if (loc) params.set('location', loc)
         if (sk) params.set('skills', sk)
         if (msk) params.set('mustSkills', msk)
+        if (boolQ) params.set('boolean', boolQ)
         const res = await fetch(`/api/recruiter/search-resumes?${params.toString()}`)
         if (!res.ok) return
         const data = await res.json()
-        if (!cancelled && data && data.success && Array.isArray(data.matchingIds)) {
-          setServerResumeMatchIds(new Set(data.matchingIds.map(String)))
+        if (!cancelled && data && data.success) {
+          if (loc || sk || msk) {
+            setServerResumeMatchIds(Array.isArray(data.matchingIds) ? new Set(data.matchingIds.map(String)) : new Set())
+          } else {
+            setServerResumeMatchIds(null)
+          }
+          if (boolQ) {
+            setServerBooleanMatchIds(Array.isArray(data.booleanIds) ? new Set(data.booleanIds.map(String)) : new Set())
+          } else {
+            setServerBooleanMatchIds(null)
+          }
         }
       } catch (_) {}
-    }, 220)
+    }, 180)
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [filterLocation, filterSkills, filterMustSkills])
+  }, [filterLocation, filterSkills, filterMustSkills, useBooleanFilter, activeBooleanQuery])
 
   // Instant US City & State Autocomplete Suggestions
   const locationSuggestions = useMemo(() => {
@@ -1158,6 +1204,7 @@ export default function MonsterSourcingModule({
 
       const candTitleLower = (c.title || '').toLowerCase()
       const candSkillsStr = (c.skills || []).map(safeSkillLabel).join(' ').toLowerCase()
+      const enrichedCand = { ...c, resumeText: c.resumeText || resumeCache[c.id] || c.resumeSnippet || '' }
 
       titleTokens.forEach(token => {
         if (candTitleLower.includes(token)) matchScore += 10
@@ -1169,59 +1216,29 @@ export default function MonsterSourcingModule({
         else if (candTitleLower.includes(token)) matchScore += 4
       })
 
-      if (activeBooleanQuery.trim() && evaluateBooleanQuery(activeBooleanQuery, c)) {
-        matchScore += 15
+      const matchedBoolClient = activeBooleanQuery.trim() && evaluateBooleanQuery(activeBooleanQuery, enrichedCand)
+      const matchedBoolServer = serverBooleanMatchIds && serverBooleanMatchIds.has(String(c.id))
+      if (matchedBoolClient || matchedBoolServer) {
+        matchScore += 18
       }
 
       return {
         ...c,
+        _matchesBoolean: Boolean(matchedBoolClient || matchedBoolServer),
         matchScore: Math.min(99, Math.max(55, matchScore))
       }
     }).filter(c => {
       if (useBooleanFilter && activeBooleanQuery.trim()) {
-        return evaluateBooleanQuery(activeBooleanQuery, c)
+        return c._matchesBoolean
       }
       return true
     }).sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
-  }, [sidebarFilteredPool, useBooleanFilter, activeBooleanQuery, filterTitle, filterSkills])
+  }, [sidebarFilteredPool, useBooleanFilter, activeBooleanQuery, filterTitle, filterSkills, resumeCache, serverBooleanMatchIds])
 
-  // Smart Match Fallback: Only relaxes Boolean query WITHIN sidebarFilteredPool (never bypasses Source/Visa/Exp/Title/Tab!)
+  // Strictly respect Boolean queries: NEVER silently dump unrelated roles (e.g. Data Engineers on a BA search)
   const displayCandidates = useMemo(() => {
-    if (filteredCandidates.length > 0) return filteredCandidates
-    if (activeTab !== 'matches' || !useBooleanFilter || !activeBooleanQuery.trim() || sidebarFilteredPool.length === 0) {
-      return []
-    }
-
-    const cleanSkillsList = (Array.isArray(currentJob?.skills) ? currentJob.skills : [])
-      .map(safeSkillLabel)
-      .filter(Boolean)
-      .map(s => s.toLowerCase())
-
-    const roleTerms = currentJob?.title
-      ? extractCleanRoleTitles(currentJob.title).flatMap(t => t.toLowerCase().split(/\s+/)).filter(w => w.length >= 3 && !/^\d+$/.test(w))
-      : []
-
-    return sidebarFilteredPool.map(c => {
-      let score = 65
-      const candSkills = (c.skills || []).map(safeSkillLabel).join(' ').toLowerCase()
-      const candTitle = (c.title || '').toLowerCase()
-      const candRole = (c.currentRole || '').toLowerCase()
-
-      cleanSkillsList.forEach(s => {
-        if (candSkills.includes(s)) score += 8
-      })
-
-      roleTerms.forEach(w => {
-        if (candTitle.includes(w) || candRole.includes(w) || candSkills.includes(w)) score += 6
-      })
-
-      return {
-        ...c,
-        matchScore: Math.min(95, score),
-        isRelaxedFit: true
-      }
-    }).sort((a, b) => b.matchScore - a.matchScore)
-  }, [filteredCandidates, sidebarFilteredPool, activeTab, useBooleanFilter, activeBooleanQuery, currentJob])
+    return filteredCandidates
+  }, [filteredCandidates])
 
   // Active Selected Candidate
   const selectedCandidate = useMemo(() => {
@@ -2602,8 +2619,26 @@ ${plainSignaturePrefix}${finalSignatureText}`
           <div style={{ flex: 1, overflowY: 'auto', padding: '10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
             {displayCandidates.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '40px 16px', color: '#64748B' }}>
-                <div style={{ fontSize: 13.5, fontWeight: 600, color: '#0F172A', marginBottom: 4 }}>No candidates match criteria</div>
-                <div style={{ fontSize: 12 }}>Try clearing Boolean filters or adjusting location.</div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: '#0F172A', marginBottom: 4 }}>No exact matches found</div>
+                <div style={{ fontSize: 12, marginBottom: 12 }}>Try simplifying your Boolean terms (e.g. switch OR keywords) or adjusting sidebar filters.</div>
+                {useBooleanFilter && activeBooleanQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setUseBooleanFilter(false)}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 5,
+                      border: '1px solid #BFDBFE',
+                      backgroundColor: '#EFF6FF',
+                      color: '#1D4ED8',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Turn Off Boolean Filter ({sidebarFilteredPool.length} candidates in pool)
+                  </button>
+                )}
               </div>
             ) : (
               <>
