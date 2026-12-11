@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import JobDescriptionView from '../components/JobDescriptionView'
 
 // Standard corporate SVG line icons adhering strictly to Rule 8 (Zero Unrequested Emojis)
 export const IconMonster = ({ size = 16, color = 'currentColor' }) => (
@@ -656,9 +657,9 @@ export default function MonsterSourcingModule({
     setTimeout(() => setToastMessage(null), 3000)
   }, [])
 
-  // Auto-select newest active requisition on mount once requisitions load
+  // Auto-select newest active requisition once requisitions load or if selection was stale
   useEffect(() => {
-    if (!selectedJobId && activeRequisitions.length > 0) {
+    if (activeRequisitions.length > 0 && (!selectedJobId || !activeRequisitions.some(r => String(r.id) === String(selectedJobId)))) {
       handleSelectRequisition(activeRequisitions[0])
     }
   }, [activeRequisitions, selectedJobId, handleSelectRequisition])
@@ -2592,114 +2593,70 @@ Website: https://smarthireus.com`
           }}>
             {/* Header */}
             <div style={{
-              padding: '16px 22px',
+              padding: '16px 24px',
               borderBottom: '1px solid #E2E8F0',
               backgroundColor: '#F8FAFC',
               display: 'flex',
               alignItems: 'flex-start',
               justifyContent: 'space-between',
-              gap: 12
+              gap: 12,
+              fontFamily: 'var(--font-sans)'
             }}>
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                  <span style={{ fontSize: 11, fontWeight: 800, backgroundColor: '#EFF6FF', color: '#1D4ED8', padding: '2px 8px', borderRadius: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, backgroundColor: '#EFF6FF', color: '#1D4ED8', padding: '2px 8px', borderRadius: 4, border: '1px solid #BFDBFE' }}>
                     REQ #{currentJob.id}
                   </span>
-                  <span style={{ fontSize: 11, fontWeight: 700, backgroundColor: '#ECFDF5', color: '#047857', padding: '2px 8px', borderRadius: 4 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, backgroundColor: '#ECFDF5', color: '#047857', padding: '2px 8px', borderRadius: 4, border: '1px solid #A7F3D0' }}>
                     ACTIVE REQUISITION
                   </span>
                 </div>
-                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: '#0F172A' }}>
+                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#0F172A', letterSpacing: '-0.015em' }}>
                   {currentJob.title}
                 </h3>
-                <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 3 }}>
-                  Client: <strong>{currentJob.client}</strong> • Location: <strong>{currentJob.location}</strong> ({currentJob.workMode})
+                <div style={{ fontSize: 13, color: '#475569', marginTop: 4 }}>
+                  Client: <strong style={{ color: '#0F172A' }}>{currentJob.client}</strong> · Location: <strong style={{ color: '#0F172A' }}>{currentJob.location}</strong> ({currentJob.workMode})
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowJdModal(false)}
                 style={{
-                  background: 'none',
-                  border: 'none',
-                  fontSize: 18,
-                  fontWeight: 800,
+                  background: '#FFFFFF',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: 6,
+                  width: 30,
+                  height: 30,
+                  fontSize: 15,
+                  fontWeight: 700,
                   color: '#64748B',
                   cursor: 'pointer',
-                  padding: 4
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0
                 }}
+                aria-label="Close Job Description Modal"
               >
                 ✕
               </button>
             </div>
 
-            {/* Quick Metadata Bar */}
-            <div style={{
-              padding: '10px 22px',
-              backgroundColor: '#F1F5F9',
-              borderBottom: '1px solid #E2E8F0',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              fontSize: 12,
-              color: '#334155',
-              flexWrap: 'wrap',
-              gap: 8
-            }}>
-              <div>
-                <strong>Rate:</strong> {currentJob.billRate || '$75/hr'} • <strong>Deadline:</strong> {currentJob.deadline || 'Immediate'}
-              </div>
-              <button
-                onClick={() => handleCopyText(currentJob.fullDescription || currentJob.description, 'full_jd')}
-                style={{
-                  backgroundColor: '#FFFFFF',
-                  border: '1px solid #CBD5E1',
-                  borderRadius: 4,
-                  padding: '4px 10px',
-                  fontSize: 11.5,
-                  fontWeight: 600,
-                  color: '#334155',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4
-                }}
-              >
-                <IconCopy size={11} />
-                <span>{copiedField === 'full_jd' ? 'Copied Full JD!' : 'Copy Full JD'}</span>
-              </button>
-            </div>
-
-            {/* Body: Full JD Text */}
+            {/* Body: Fully Formatted Institutional Job Description View */}
             <div style={{
               padding: '20px 24px',
               overflowY: 'auto',
               flex: 1,
-              fontFamily: "'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif",
-              fontSize: 13.5,
-              lineHeight: 1.7,
-              color: '#1E293B'
+              backgroundColor: '#FFFFFF',
+              fontFamily: 'var(--font-sans)'
             }}>
-              {currentJob.skills && currentJob.skills.length > 0 && (
-                <div style={{ marginBottom: 16 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: 8 }}>
-                    Primary Required Technical Skills:
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {currentJob.skills.map((s, idx) => (
-                      <span key={idx} style={{ fontSize: 11.5, backgroundColor: '#EFF6FF', color: '#1E40AF', padding: '3px 8px', borderRadius: 4, border: '1px solid #BFDBFE', fontWeight: 600 }}>
-                        {safeSkillLabel(s)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <hr style={{ border: 'none', borderTop: '1px solid #E2E8F0', margin: '14px 0' }} />
-
-              <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>
-                {currentJob.fullDescription || currentJob.rawDescription || currentJob.description || 'Full job description text is currently being indexed.'}
-              </div>
+              <JobDescriptionView
+                job={currentJob}
+                rawDescription={currentJob.fullDescription || currentJob.rawDescription || currentJob.description || ''}
+                showActions={true}
+                showOverviewGrid={true}
+                showSkillsCloud={true}
+              />
             </div>
 
             {/* Footer */}
