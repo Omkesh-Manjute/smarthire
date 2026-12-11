@@ -14427,14 +14427,14 @@ function cleanMojibakeAndEmailRoleText(raw = '') {
   let s = String(raw || '').trim();
   if (!s) return '';
   s = s
-    // Decode UTF-8/Latin-1 punctuation mojibake
-    .replace(/Ã¢â‚¬â€œ|Ã¢â‚¬â€|â€”|â€“|â€"|â€(?=\s|$)/g, ' — ')
-    .replace(/â€™|Ã¢â‚¬â„¢/g, "'")
-    .replace(/â€œ|â€|Ã¢â‚¬Å“|Ã¢â‚¬\x9d/g, '"')
-    .replace(/Â·|Ã‚Â·/g, '·')
-    .replace(/Â\s*/g, ' ')
-    .replace(/\uFFFD/g, '')
-    // Repair quoted-printable split words from inbound emails
+    // Decode ISO-8859-1 / Windows-1252 mojibake of UTF-8 punctuation
+    .replace(/\u00c3\u00a2\u00e2\u0082\u00ac[\u00e2\u0080\u0153\u0093\u0094\u201c\u201d\u2013\u2014]?/g, ' — ')
+    .replace(/\u00e2[\u0080\u20ac][\u0093\u0094\u2013\u2014]/g, ' — ')
+    .replace(/\u00e2[\u0080\u20ac][\u0098\u0099\u2018\u2019]/g, "'")
+    .replace(/\u00e2[\u0080\u20ac][\u009c\u009d\u201c\u201d]/g, '"')
+    .replace(/\u00e2[\u0080\u20ac](?=\s|$|[^a-zA-Z0-9])/g, ' — ')
+    .replace(/\u00c2[\u00b7\u00a0]?/g, ' ')
+    .replace(/[\u0080-\u009f\uFFFD]/g, '')
     .replace(/\bAn\s+alyst\b/gi, 'Analyst')
     .replace(/\bDevel\s+oper\b/gi, 'Developer')
     .replace(/\bEngin\s+eer\b/gi, 'Engineer')
