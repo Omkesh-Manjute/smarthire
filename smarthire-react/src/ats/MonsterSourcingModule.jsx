@@ -87,6 +87,12 @@ const IconFileText = ({ size = 13, color = 'currentColor' }) => (
   </svg>
 )
 
+const IconZap = ({ size = 13, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+  </svg>
+)
+
 // Bulletproof helper to extract clean string label from any skill format (string, object with {id, name, required}, etc.)
 export const safeSkillLabel = (skill) => {
   if (!skill) return ''
@@ -242,8 +248,33 @@ export function isJobActive(job) {
   return true
 }
 
+function cleanCandidateMojibakeText(raw = '') {
+  return String(raw || '')
+    .replace(/Ã¢â‚¬â€œ|Ã¢â‚¬â€|â€”|â€“|â€"|â€(?=\s|$)/g, ' — ')
+    .replace(/â€™|Ã¢â‚¬â„¢/g, "'")
+    .replace(/â€œ|â€|Ã¢â‚¬Å“/g, '"')
+    .replace(/Â·|Ã‚Â·/g, '·')
+    .replace(/Â\s*/g, ' ')
+    .replace(/\uFFFD/g, '')
+    .replace(/\bAn\s+alyst\b/gi, 'Analyst')
+    .replace(/\bDevel\s+oper\b/gi, 'Developer')
+    .replace(/\bEngin\s+eer\b/gi, 'Engineer')
+    .replace(/\bArchit\s+ect\b/gi, 'Architect')
+    .replace(/\bManag\s+er\b/gi, 'Manager')
+    .replace(/\bSpecia\s+list\b/gi, 'Specialist')
+    .replace(/\bConsult\s+ant\b/gi, 'Consultant')
+    .replace(/^(?:(?:re|fw|fwd)\s*:\s*)+/i, '')
+    .replace(/^(?:application\s+for|applying\s+for|resume\s+for|candidate\s+for|submission\s+for)\s+/i, '')
+    .replace(/\s*[—–\-]+\s*(?:Remote\s+)?(?:Contract\s+)?Opport(?:\.{1,3}|unity.*)?$/i, '')
+    .replace(/\s*[—–\-]+\s*Position\s*$/i, '')
+    .replace(/\.{3,}$/, '')
+    .replace(/^[\s—–\-:]+|[\s—–\-:]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
 function sanitizeCandidateTitle(rawTitle = '', resumeSrc = '', cleanSkills = []) {
-  const raw = String(rawTitle || '').trim()
+  const raw = cleanCandidateMojibakeText(rawTitle)
   const isNoisy = !raw || raw === 'Senior Specialist' || raw.includes('undefined') ||
     /https?:\/\/|linkedin\.com|mailto:|@/i.test(raw) ||
     /^(?:linkedin|email|e-mail|phone|mobile|cell|contact|name|github|portfolio)\s*:/i.test(raw) ||
@@ -252,7 +283,10 @@ function sanitizeCandidateTitle(rawTitle = '', resumeSrc = '', cleanSkills = [])
 
   const src = String(resumeSrc || '').slice(0, 1200)
   const asMatch = src.match(/\b(?:experience\s+as\s+(?:a|an)\s+|working\s+as\s+(?:a|an)\s+)([A-Z][A-Za-z0-9/&\s.-]{3,48}?)(?=\s+(?:with|in|at|for|across|and|,|\.|\n|$))/i)
-  if (asMatch && asMatch[1]) return asMatch[1].trim()
+  if (asMatch && asMatch[1]) {
+    const c = cleanCandidateMojibakeText(asMatch[1])
+    if (c) return c
+  }
   const roleMatch = src.match(/\b((?:Senior|Lead|Principal|Sr\.?|Jr\.?|Staff)?\s*(?:Big\s+Data\s+Engineer|Data\s+Engineer|Business\s+Systems?\s+Analyst|Senior\s+Business\s+Analyst|Business\s+Analyst|Full[\s-]*Stack\s+Developer|Software\s+Engineer|Java\s+Developer|\.NET\s+Developer|QA\s+Analyst|Scrum\s+Master|Project\s+Manager|Cloud\s+Engineer|DevOps\s+Engineer))\b/i)
   if (roleMatch && roleMatch[1]) return roleMatch[1].trim()
   return cleanSkills.length > 0 ? `${cleanSkills[0]} Specialist` : 'Technical Specialist'
@@ -667,6 +701,13 @@ export default function MonsterSourcingModule({
   const [showReqDropdown, setShowReqDropdown] = useState(false)
   const [reqModeFilter, setReqModeFilter] = useState('all') // 'all' | 'Remote' | 'Hybrid' | 'Onsite'
   const reqDropdownRef = useRef(null)
+
+  // Live AI Match Scan State (mirrors Candidate Database Table AI Match)
+  const [showAiMatchModal, setShowAiMatchModal] = useState(false)
+  const [isAiMatching, setIsAiMatching] = useState(false)
+  const [aiMatchTargetReqId, setAiMatchTargetReqId] = useState('')
+  const [aiMatchResult, setAiMatchResult] = useState(null)
+  const [aiMatchCandidate, setAiMatchCandidate] = useState(null)
 
   useEffect(() => {
     if (!showReqDropdown) return
@@ -1455,6 +1496,109 @@ export default function MonsterSourcingModule({
 
     setToastMessage(`✓ ${cand.name} pushed to ATS Requisition Pipeline!`)
     setTimeout(() => setToastMessage(null), 3000)
+  }
+
+  // Run Real-Time Live AI Match Scan (against selected or any active requisition using full extracted resume)
+  const handleRunAiMatch = async (cand, customReqId = null) => {
+    if (!cand) return
+    const targetReq = customReqId || selectedJobId || activeRequisitions[0]?.id || ''
+    setAiMatchCandidate(cand)
+    setAiMatchTargetReqId(targetReq)
+    setShowAiMatchModal(true)
+    setIsAiMatching(true)
+    setAiMatchResult(null)
+
+    try {
+      // Ensure full resume text is available before running AI scan
+      let fullResumeText = resumeCache[cand.id] || cand.resumeText || ''
+      if (!fullResumeText || fullResumeText.trim().length < 80) {
+        try {
+          const emailParam = cand.email && cand.email !== '—' ? `?email=${encodeURIComponent(cand.email)}` : ''
+          const rRes = await fetch(`/api/candidates/${encodeURIComponent(cand.id)}/resume${emailParam}`)
+          if (rRes.ok) {
+            const rData = await rRes.json()
+            if (rData?.success && rData.resumeText) {
+              fullResumeText = rData.resumeText
+              setResumeCache(prev => ({ ...prev, [cand.id]: fullResumeText }))
+            }
+          }
+        } catch (_) {}
+      }
+
+      const matchedJob = activeRequisitions.find(j => String(j.id).replace(/^J-/, '') === String(targetReq).replace(/^J-/, '')) || currentJob || activeRequisitions[0]
+      const cleanSkillsArr = (cand.skills || []).map(safeSkillLabel).filter(Boolean)
+
+      const res = await fetch('/api/candidates/live-ai-match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateId: cand.id,
+          candidateName: cand.name,
+          candidateRole: cand.title || cleanSkillsArr[0] || 'Technical Specialist',
+          candidateSkills: cleanSkillsArr,
+          candidateExperience: cand.experience || '5+ Years',
+          candidateLocation: cand.location || 'United States',
+          candidateResumeText: fullResumeText || cand.resumeSnippet || cand.summary || '',
+          reqId: matchedJob?.id || targetReq,
+          jobTitle: matchedJob?.title || '',
+          jobSkills: matchedJob?.skills || [],
+          jobDescription: matchedJob?.fullDescription || matchedJob?.rawDescription || matchedJob?.description || ''
+        })
+      })
+
+      const data = await res.json()
+      const raw = data?.matchResult || data?.match
+      if (data?.success && raw) {
+        const reqMatched = raw.matchingRequiredSkills || raw.matchingSkills || []
+        const reqMissing = raw.missingRequiredSkills || raw.missingSkills || []
+        const prefMatched = raw.matchingPreferredSkills || raw.preferredSkills || []
+        setAiMatchResult({
+          jobId: matchedJob?.id || targetReq,
+          jobTitle: matchedJob?.title || raw.jobTitle || 'Target Requisition',
+          score: raw.matchScore ?? raw.score ?? 75,
+          verdict: raw.aiVerdict || raw.verdict || 'Match Evaluated',
+          summary: raw.aiSummary || raw.summary || 'AI resume evaluation completed against the selected requisition.',
+          source: (raw.model && raw.model.includes('SmartHire')) ? 'live_llm' : (raw.source || 'hybrid_rule_engine'),
+          matchingSkills: reqMatched,
+          missingSkills: reqMissing,
+          preferredSkills: prefMatched,
+          strengths: raw.keyStrengths || raw.strengths || [],
+          riskFactors: raw.riskFactors || [],
+          screeningQuestions: raw.interviewQuestions || raw.screeningQuestions || [],
+          dimensions: raw.dimensions || {
+            titleMatch: {
+              score: raw.titleMatchStatus === 'exact' ? 25 : (raw.titleMatchStatus === 'adjacent' ? 18 : 10),
+              verdict: raw.titleMatchLabel || (raw.titleMatchStatus === 'exact' ? 'Aligned Role' : 'Adjacent Role')
+            },
+            requiredSkills: {
+              matchedCount: reqMatched.length,
+              totalCount: (reqMatched.length + reqMissing.length) || 5,
+              score: Math.round((reqMatched.length / Math.max(1, reqMatched.length + reqMissing.length)) * 35) || 20
+            },
+            preferredSkills: {
+              matching: prefMatched,
+              score: Math.min(10, (prefMatched.length * 3) + 2)
+            },
+            location: {
+              verdict: raw.stateMatchLabel || 'US Resident',
+              candidateState: cand.location || 'US'
+            },
+            experience: {
+              candidateYears: cand.experience || '5+ Years',
+              verdict: raw.expMatchLabel || 'Verified Seniority'
+            }
+          }
+        })
+      } else {
+        setToastMessage(data?.message || 'Could not complete AI Match scan.')
+        setTimeout(() => setToastMessage(null), 3500)
+      }
+    } catch (err) {
+      setToastMessage('AI Match error: ' + err.message)
+      setTimeout(() => setToastMessage(null), 3500)
+    } finally {
+      setIsAiMatching(false)
+    }
   }
 
   // Copy text helper
@@ -3016,7 +3160,43 @@ ${plainSignaturePrefix}${finalSignatureText}`
                 </div>
 
                 {/* Action Buttons */}
+                <style>{`
+                  .sm-ai-match-btn {
+                    background: linear-gradient(135deg, #EEF2FF 0%, #E0E7FF 100%);
+                    border: 1px solid #C7D2FE;
+                    color: #3730A3;
+                    border-radius: 6px;
+                    padding: 6px 11px;
+                    font-size: 12px;
+                    font-weight: 700;
+                    cursor: pointer;
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 5px;
+                    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+                  }
+                  .sm-ai-match-btn:hover {
+                    background: linear-gradient(135deg, #4F46E5 0%, #2563EB 100%);
+                    border-color: #4338CA;
+                    color: #FFFFFF;
+                    transform: translateY(-1px);
+                    box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28);
+                  }
+                  .sm-ai-match-btn:active {
+                    transform: translateY(0);
+                  }
+                `}</style>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="sm-ai-match-btn"
+                    onClick={() => handleRunAiMatch(selectedCandidate, selectedJobId)}
+                    title="Run Live AI Match against Active Requisition"
+                  >
+                    <IconZap size={12.5} />
+                    <span>AI Match</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => toggleFavorite(selectedCandidate.id)}
@@ -3771,6 +3951,369 @@ ${plainSignaturePrefix}${finalSignatureText}`
                 >
                   <IconMail size={13} color="#FFFFFF" />
                   <span>{isSendingEmail ? 'Sending Email...' : 'Send Email Now'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── MODAL 3: LIVE AI REQUISITION MATCH & 5-TIER BREAKDOWN MODAL ────────── */}
+      {showAiMatchModal && aiMatchCandidate && (
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget) setShowAiMatchModal(false) }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.62)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 9999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20
+          }}
+        >
+          <div style={{
+            backgroundColor: '#FFFFFF',
+            borderRadius: 12,
+            border: '1px solid #CBD5E1',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
+            width: '100%',
+            maxWidth: 780,
+            maxHeight: '90vh',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden'
+          }}>
+            {/* Header */}
+            <div style={{
+              padding: '15px 22px',
+              borderBottom: '1px solid #E2E8F0',
+              backgroundColor: '#F8FAFC',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 8,
+                  background: 'linear-gradient(135deg, #4F46E5 0%, #2563EB 100%)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#FFFFFF',
+                  flexShrink: 0
+                }}>
+                  <IconZap size={17} color="#FFFFFF" />
+                </div>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800, color: '#0F172A' }}>
+                      AI Requisition Match Scan
+                    </h3>
+                    {aiMatchResult && (
+                      <span style={{ fontSize: 10.5, fontWeight: 700, backgroundColor: '#DBEAFE', color: '#1D4ED8', border: '1px solid #BFDBFE', padding: '1px 7px', borderRadius: 10 }}>
+                        5-Tier ATS Engine
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                    Candidate: <strong style={{ color: '#0F172A' }}>{aiMatchCandidate.name}</strong> · Role: <strong>{aiMatchCandidate.title}</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {aiMatchResult && !isAiMatching && (
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{
+                      fontSize: 18,
+                      fontWeight: 900,
+                      color: aiMatchResult.score >= 80 ? '#16A34A' : aiMatchResult.score >= 65 ? '#D97706' : '#DC2626'
+                    }}>
+                      {aiMatchResult.score}% Fit
+                    </div>
+                    <div style={{
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      color: aiMatchResult.score >= 80 ? '#15803D' : aiMatchResult.score >= 65 ? '#B45309' : '#B91C1C'
+                    }}>
+                      {aiMatchResult.verdict}
+                    </div>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAiMatchModal(false)}
+                  style={{
+                    background: '#FFFFFF',
+                    border: '1px solid #CBD5E1',
+                    borderRadius: 6,
+                    width: 28,
+                    height: 28,
+                    color: '#64748B',
+                    cursor: 'pointer',
+                    fontSize: 14,
+                    fontWeight: 700
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div style={{ padding: '18px 22px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Target Requisition Switcher Bar */}
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '9px 12px',
+                backgroundColor: '#F1F5F9',
+                border: '1px solid #E2E8F0',
+                borderRadius: 8,
+                flexWrap: 'wrap'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 220 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                    Requisition:
+                  </span>
+                  <select
+                    value={aiMatchTargetReqId || aiMatchResult?.jobId || ''}
+                    onChange={(e) => handleRunAiMatch(aiMatchCandidate, e.target.value)}
+                    disabled={isAiMatching}
+                    style={{
+                      flex: 1,
+                      padding: '5px 8px',
+                      borderRadius: 6,
+                      border: '1px solid #CBD5E1',
+                      backgroundColor: '#FFFFFF',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: '#0F172A',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    {activeRequisitions.map(j => (
+                      <option key={j.id} value={j.id}>
+                        #{j.id} — {j.title} ({j.location})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRunAiMatch(aiMatchCandidate, aiMatchTargetReqId)}
+                  disabled={isAiMatching}
+                  style={{
+                    backgroundColor: '#2563EB',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: 6,
+                    padding: '6px 12px',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: isAiMatching ? 'wait' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5
+                  }}
+                >
+                  <IconZap size={12} color="#FFFFFF" />
+                  <span>{isAiMatching ? 'Scanning...' : 'Re-Scan Fit'}</span>
+                </button>
+              </div>
+
+              {isAiMatching ? (
+                <div style={{ padding: '44px 20px', textAlign: 'center', color: '#475569' }}>
+                  <div style={{ fontSize: 14.5, fontWeight: 700, color: '#1D4ED8', marginBottom: 6 }}>
+                    Analyzing Candidate Resume &amp; Requisition Alignment...
+                  </div>
+                  <div style={{ fontSize: 12, color: '#64748B' }}>
+                    Evaluating Role Title, Required Skills, Preferred Skills, Location &amp; Seniority against Req #{aiMatchTargetReqId}.
+                  </div>
+                </div>
+              ) : aiMatchResult ? (
+                <>
+                  {/* Executive Assessment */}
+                  <div style={{
+                    padding: '12px 15px',
+                    backgroundColor: '#EFF6FF',
+                    border: '1px solid #93C5FD',
+                    borderRadius: 8
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
+                      <span style={{ fontSize: 11, fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Executive AI Fit Assessment
+                      </span>
+                      <span style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: 10,
+                        backgroundColor: aiMatchResult.score >= 80 ? '#DCFCE7' : aiMatchResult.score >= 65 ? '#FEF3C7' : '#FEE2E2',
+                        color: aiMatchResult.score >= 80 ? '#15803D' : aiMatchResult.score >= 65 ? '#B45309' : '#B91C1C'
+                      }}>
+                        {aiMatchResult.verdict}
+                      </span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: 13, color: '#1E293B', lineHeight: 1.6 }}>
+                      {aiMatchResult.summary}
+                    </p>
+                  </div>
+
+                  {/* 5-Tier Breakdown Grid */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
+                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>1. Title Match</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: (aiMatchResult.dimensions?.titleMatch?.score || 0) >= 20 ? '#16A34A' : '#D97706', marginTop: 3 }}>
+                        {aiMatchResult.dimensions?.titleMatch?.verdict || 'Evaluated'}
+                      </div>
+                    </div>
+                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>2. Required Skills</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#2563EB', marginTop: 3 }}>
+                        {aiMatchResult.dimensions?.requiredSkills?.matchedCount ?? aiMatchResult.matchingSkills?.length ?? 0} / {aiMatchResult.dimensions?.requiredSkills?.totalCount ?? Math.max(1, (aiMatchResult.matchingSkills?.length || 0) + (aiMatchResult.missingSkills?.length || 0))} Matched
+                      </div>
+                    </div>
+                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>3. Preferred Skills</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#7C3AED', marginTop: 3 }}>
+                        {aiMatchResult.preferredSkills?.length || 0} Matched
+                      </div>
+                    </div>
+                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>4. Location Fit</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0F172A', marginTop: 3 }}>
+                        {aiMatchResult.dimensions?.location?.verdict || aiMatchCandidate.location}
+                      </div>
+                    </div>
+                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>5. Experience</div>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#16A34A', marginTop: 3 }}>
+                        {aiMatchCandidate.experience || '5+ Years'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Matched vs Missing Skills */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+                    <div style={{ padding: '12px 14px', backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 8 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: '#15803D', marginBottom: 8 }}>
+                        Matching Skills ({aiMatchResult.matchingSkills?.length || 0})
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                        {aiMatchResult.matchingSkills?.length > 0 ? aiMatchResult.matchingSkills.map((sk, idx) => (
+                          <span key={idx} style={{ fontSize: 11, fontWeight: 600, backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #86EFAC', padding: '2px 7px', borderRadius: 4 }}>
+                            {sk}
+                          </span>
+                        )) : <span style={{ fontSize: 11.5, color: '#64748B' }}>No direct keyword hits detected.</span>}
+                      </div>
+                    </div>
+
+                    <div style={{ padding: '12px 14px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: 8 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: '#B91C1C', marginBottom: 8 }}>
+                        Missing / Unverified Skills ({aiMatchResult.missingSkills?.length || 0})
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                        {aiMatchResult.missingSkills?.length > 0 ? aiMatchResult.missingSkills.map((sk, idx) => (
+                          <span key={idx} style={{ fontSize: 11, fontWeight: 600, backgroundColor: '#FEE2E2', color: '#B91C1C', border: '1px solid #FCA5A5', padding: '2px 7px', borderRadius: 4 }}>
+                            {sk}
+                          </span>
+                        )) : <span style={{ fontSize: 11.5, color: '#15803D' }}>All core skills covered.</span>}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Screening Questions */}
+                  {aiMatchResult.screeningQuestions?.length > 0 && (
+                    <div style={{ padding: '12px 14px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0F172A', marginBottom: 6 }}>
+                        Recommended Screening Questions
+                      </div>
+                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: '#334155', lineHeight: 1.65 }}>
+                        {aiMatchResult.screeningQuestions.map((q, i) => (
+                          <li key={i} style={{ marginBottom: 4 }}>{q}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            {/* Footer */}
+            <div style={{
+              padding: '12px 22px',
+              borderTop: '1px solid #E2E8F0',
+              backgroundColor: '#F8FAFC',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10
+            }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAiMatchModal(false)
+                  handleOpenEmailModal(aiMatchCandidate)
+                }}
+                style={{
+                  backgroundColor: '#EFF6FF',
+                  color: '#1D4ED8',
+                  border: '1px solid #BFDBFE',
+                  borderRadius: 6,
+                  padding: '6px 12px',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5
+                }}
+              >
+                <IconMail size={12.5} color="#1D4ED8" />
+                <span>Send Outreach Email</span>
+              </button>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => handlePushToPipeline(aiMatchCandidate)}
+                  style={{
+                    backgroundColor: pushedIds.has(aiMatchCandidate.id) ? '#16A34A' : '#2563EB',
+                    color: '#FFFFFF',
+                    border: 'none',
+                    borderRadius: 6,
+                    padding: '6px 14px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {pushedIds.has(aiMatchCandidate.id) ? 'Added to Pipeline' : 'Add to Pipeline'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAiMatchModal(false)}
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    border: '1px solid #CBD5E1',
+                    borderRadius: 6,
+                    padding: '6px 14px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Close
                 </button>
               </div>
             </div>

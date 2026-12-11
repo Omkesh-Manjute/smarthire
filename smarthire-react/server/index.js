@@ -14423,6 +14423,38 @@ function candidateMatchesLocationText(fullLocHaystack, rawQuery) {
   return false;
 }
 
+function cleanMojibakeAndEmailRoleText(raw = '') {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s
+    // Decode UTF-8/Latin-1 punctuation mojibake
+    .replace(/Ã¢â‚¬â€œ|Ã¢â‚¬â€|â€”|â€“|â€"|â€(?=\s|$)/g, ' — ')
+    .replace(/â€™|Ã¢â‚¬â„¢/g, "'")
+    .replace(/â€œ|â€|Ã¢â‚¬Å“|Ã¢â‚¬\x9d/g, '"')
+    .replace(/Â·|Ã‚Â·/g, '·')
+    .replace(/Â\s*/g, ' ')
+    .replace(/\uFFFD/g, '')
+    // Repair quoted-printable split words from inbound emails
+    .replace(/\bAn\s+alyst\b/gi, 'Analyst')
+    .replace(/\bDevel\s+oper\b/gi, 'Developer')
+    .replace(/\bEngin\s+eer\b/gi, 'Engineer')
+    .replace(/\bArchit\s+ect\b/gi, 'Architect')
+    .replace(/\bManag\s+er\b/gi, 'Manager')
+    .replace(/\bSpecia\s+list\b/gi, 'Specialist')
+    .replace(/\bConsult\s+ant\b/gi, 'Consultant')
+    // Strip email subject noise prefixes
+    .replace(/^(?:(?:re|fw|fwd)\s*:\s*)+/i, '')
+    .replace(/^(?:application\s+for|applying\s+for|resume\s+for|candidate\s+for|submission\s+for)\s+/i, '')
+    // Strip trailing truncated subject fragments after dash
+    .replace(/\s*[—–\-]+\s*(?:Remote\s+)?(?:Contract\s+)?Opport(?:\.{1,3}|unity.*)?$/i, '')
+    .replace(/\s*[—–\-]+\s*Position\s*$/i, '')
+    .replace(/\.{3,}$/, '')
+    .replace(/^[\s—–\-:]+|[\s—–\-:]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return s;
+}
+
 function isNoisyScrapedRole(raw = '') {
   const s = String(raw || '').trim();
   if (!s || s === 'Senior Specialist' || s.includes('undefined')) return true;
@@ -14433,16 +14465,17 @@ function isNoisyScrapedRole(raw = '') {
 }
 
 function sanitizeScrapedRole(rawRole, c = {}, cleanSkills = []) {
-  const candidate = String(rawRole || '').trim();
-  if (!isNoisyScrapedRole(candidate)) return candidate;
+  const candidate = cleanMojibakeAndEmailRoleText(rawRole);
+  if (candidate && !isNoisyScrapedRole(candidate)) return candidate;
 
-  const epRole = String(c.extracted_profile?.role || '').trim();
-  if (!isNoisyScrapedRole(epRole)) return epRole;
+  const epRole = cleanMojibakeAndEmailRoleText(c.extracted_profile?.role || '');
+  if (epRole && !isNoisyScrapedRole(epRole)) return epRole;
 
   const textSrc = String(c.summary || c.resumeText || c.resume_text || '').slice(0, 1200);
   const asRoleMatch = textSrc.match(/\b(?:experience\s+as\s+(?:a|an)\s+|working\s+as\s+(?:a|an)\s+|seeking\s+(?:a|an)\s+)([A-Z][A-Za-z0-9/&\s.-]{3,48}?)(?=\s+(?:with|in|at|for|across|and|,|\.|\n|$))/i);
-  if (asRoleMatch && asRoleMatch[1] && !isNoisyScrapedRole(asRoleMatch[1])) {
-    return asRoleMatch[1].trim();
+  if (asRoleMatch && asRoleMatch[1]) {
+    const cleaned = cleanMojibakeAndEmailRoleText(asRoleMatch[1]);
+    if (cleaned && !isNoisyScrapedRole(cleaned)) return cleaned;
   }
   const knownRoleMatch = textSrc.match(/\b((?:Senior|Lead|Principal|Sr\.?|Jr\.?|Staff)?\s*(?:Big\s+Data\s+Engineer|Data\s+Engineer|Business\s+Systems?\s+Analyst|Senior\s+Business\s+Analyst|Business\s+Analyst|Full[\s-]*Stack\s+Developer|Software\s+Engineer|Java\s+Developer|\.NET\s+Developer|QA\s+Analyst|Scrum\s+Master|Project\s+Manager|Cloud\s+Engineer|DevOps\s+Engineer))\b/i);
   if (knownRoleMatch && knownRoleMatch[1]) {
