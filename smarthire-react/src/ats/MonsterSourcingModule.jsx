@@ -703,12 +703,16 @@ export default function MonsterSourcingModule({
   const [reqModeFilter, setReqModeFilter] = useState('all') // 'all' | 'Remote' | 'Hybrid' | 'Onsite'
   const reqDropdownRef = useRef(null)
 
-  // Live AI Match Scan State (mirrors Candidate Database Table AI Match)
+  // Live AI Match Scan + Multi-Req Suggestions & Comparison State
   const [showAiMatchModal, setShowAiMatchModal] = useState(false)
   const [isAiMatching, setIsAiMatching] = useState(false)
   const [aiMatchTargetReqId, setAiMatchTargetReqId] = useState('')
   const [aiMatchResult, setAiMatchResult] = useState(null)
   const [aiMatchCandidate, setAiMatchCandidate] = useState(null)
+  const [multiReqMatches, setMultiReqMatches] = useState([])
+  const [isLoadingMultiReq, setIsLoadingMultiReq] = useState(false)
+  const [compareReqIds, setCompareReqIds] = useState([])
+  const [showAllSuggestedReqs, setShowAllSuggestedReqs] = useState(false)
 
   useEffect(() => {
     if (!showReqDropdown) return
@@ -1463,10 +1467,17 @@ export default function MonsterSourcingModule({
     }, 200)
   }
 
-  // Push to ATS Requisition Pipeline
-  const handlePushToPipeline = (cand) => {
+  // Push to ATS Requisition Pipeline (supports currentJob or any suggested req)
+  const handlePushToPipeline = (cand, overrideJob = null) => {
     if (!cand) return
-    setPushedIds(prev => new Set([...prev, cand.id]))
+    const targetJob = overrideJob || currentJob
+    const reqKey = targetJob?.id ? String(targetJob.id) : ''
+    setPushedIds(prev => {
+      const next = new Set(prev)
+      next.add(cand.id)
+      if (reqKey) next.add(`${cand.id}::${reqKey}`)
+      return next
+    })
 
     const newPipelineObj = {
       id: cand.id,
@@ -1476,6 +1487,9 @@ export default function MonsterSourcingModule({
       phone: cand.phone,
       role: cand.title,
       jobTitle: cand.title,
+      targetReqId: reqKey || cand.targetReqId || '',
+      matchedJobTitle: targetJob?.title || cand.matchedJobTitle || '',
+      matchedJobClient: targetJob?.client || cand.matchedJobClient || '',
       payRate: cand.rate,
       payRateType: cand.contractType || 'C2C',
       status: 'Int-SubmittedToManager',
@@ -1495,22 +1509,24 @@ export default function MonsterSourcingModule({
 
     if (onCandidateImported) onCandidateImported(newPipelineObj)
 
-    setToastMessage(`✓ ${cand.name} pushed to ATS Requisition Pipeline!`)
+    setToastMessage(`✓ ${cand.name} pushed to ${reqKey ? `Req #${reqKey} Pipeline` : 'ATS Requisition Pipeline'}!`)
     setTimeout(() => setToastMessage(null), 3000)
   }
 
-  // Run Real-Time Live AI Match Scan (against selected or any active requisition using full extracted resume)
+  // Run Real-Time Live AI Match Scan + Automatic Cross-Requisition Scan (Suggests Best Open Reqs & 2-3 Req Comparison)
   const handleRunAiMatch = async (cand, customReqId = null) => {
     if (!cand) return
     const targetReq = customReqId || selectedJobId || activeRequisitions[0]?.id || ''
+    const cleanTargetReq = String(targetReq).replace(/^J-/, '').replace(/^REQ-/, '').trim()
     setAiMatchCandidate(cand)
-    setAiMatchTargetReqId(targetReq)
+    setAiMatchTargetReqId(cleanTargetReq)
     setShowAiMatchModal(true)
     setIsAiMatching(true)
     setAiMatchResult(null)
+    setIsLoadingMultiReq(true)
 
     try {
-      // Ensure full resume text is available before running AI scan
+      // Ensure full resume text is available before running AI + multi-req scans
       let fullResumeText = resumeCache[cand.id] || cand.resumeText || ''
       if (!fullResumeText || fullResumeText.trim().length < 80) {
         try {
@@ -1526,35 +1542,65 @@ export default function MonsterSourcingModule({
         } catch (_) {}
       }
 
-      const matchedJob = activeRequisitions.find(j => String(j.id).replace(/^J-/, '') === String(targetReq).replace(/^J-/, '')) || currentJob || activeRequisitions[0]
+      const matchedJob = activeRequisitions.find(j => String(j.id).replace(/^J-/, '') === cleanTargetReq) || currentJob || activeRequisitions[0]
       const cleanSkillsArr = (cand.skills || []).map(safeSkillLabel).filter(Boolean)
+      const resumePayload = fullResumeText || cand.resumeSnippet || cand.summary || ''
 
-      const res = await fetch('/api/candidates/live-ai-match', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          candidateId: cand.id,
-          candidateName: cand.name,
-          candidateRole: cand.title || cleanSkillsArr[0] || 'Technical Specialist',
-          candidateSkills: cleanSkillsArr,
-          candidateExperience: cand.experience || '5+ Years',
-          candidateLocation: cand.location || 'United States',
-          candidateResumeText: fullResumeText || cand.resumeSnippet || cand.summary || '',
-          reqId: matchedJob?.id || targetReq,
-          jobTitle: matchedJob?.title || '',
-          jobSkills: matchedJob?.skills || [],
-          jobDescription: matchedJob?.fullDescription || matchedJob?.rawDescription || matchedJob?.description || ''
+      const [singleSettled, multiSettled] = await Promise.allSettled([
+        fetch('/api/candidates/live-ai-match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            candidateId: cand.id,
+            candidateName: cand.name,
+            candidateRole: cand.title || cleanSkillsArr[0] || 'Technical Specialist',
+            candidateSkills: cleanSkillsArr,
+            candidateExperience: cand.experience || '5+ Years',
+            candidateLocation: cand.location || 'United States',
+            candidateResumeText: resumePayload,
+            reqId: matchedJob?.id || cleanTargetReq,
+            jobTitle: matchedJob?.title || '',
+            jobSkills: matchedJob?.skills || [],
+            jobDescription: matchedJob?.fullDescription || matchedJob?.rawDescription || matchedJob?.description || ''
+          })
+        }).then(r => r.json()),
+        fetch('/api/candidates/multi-req-match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            candidateId: cand.id,
+            candidateEmail: cand.email && cand.email !== '—' ? cand.email : '',
+            candidateName: cand.name,
+            candidateRole: cand.title || cleanSkillsArr[0] || 'Technical Specialist',
+            candidateSkills: cleanSkillsArr,
+            candidateExperience: cand.experience || '5+ Years',
+            candidateLocation: cand.location || 'United States',
+            candidateResumeText: resumePayload
+          })
+        }).then(r => r.json())
+      ])
+
+      const data = singleSettled.status === 'fulfilled' ? singleSettled.value : null
+      const multiData = multiSettled.status === 'fulfilled' ? multiSettled.value : null
+
+      if (multiData?.success && Array.isArray(multiData.matches)) {
+        setMultiReqMatches(multiData.matches)
+        setCompareReqIds(prev => {
+          const validSet = new Set(multiData.matches.map(m => String(m.reqId)))
+          const kept = prev.filter(id => validSet.has(String(id)))
+          if (kept.length >= 2) return kept.slice(0, 3)
+          return cleanTargetReq && validSet.has(cleanTargetReq) ? [cleanTargetReq] : (multiData.matches[0] ? [String(multiData.matches[0].reqId)] : [])
         })
-      })
+      }
+      setIsLoadingMultiReq(false)
 
-      const data = await res.json()
       const raw = data?.matchResult || data?.match
       if (data?.success && raw) {
         const reqMatched = raw.matchingRequiredSkills || raw.matchingSkills || []
         const reqMissing = raw.missingRequiredSkills || raw.missingSkills || []
         const prefMatched = raw.matchingPreferredSkills || raw.preferredSkills || []
         setAiMatchResult({
-          jobId: matchedJob?.id || targetReq,
+          jobId: matchedJob?.id || cleanTargetReq,
           jobTitle: matchedJob?.title || raw.jobTitle || 'Target Requisition',
           score: raw.matchScore ?? raw.score ?? 75,
           verdict: raw.aiVerdict || raw.verdict || 'Match Evaluated',
@@ -1599,7 +1645,22 @@ export default function MonsterSourcingModule({
       setTimeout(() => setToastMessage(null), 3500)
     } finally {
       setIsAiMatching(false)
+      setIsLoadingMultiReq(false)
     }
+  }
+
+  const toggleCompareReqId = (reqId) => {
+    const cleanId = String(reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim()
+    if (!cleanId) return
+    setCompareReqIds(prev => {
+      if (prev.includes(cleanId)) {
+        return prev.filter(id => id !== cleanId)
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), cleanId]
+      }
+      return [...prev, cleanId]
+    })
   }
 
   // Copy text helper
@@ -1627,14 +1688,15 @@ export default function MonsterSourcingModule({
   }, [activeUserEmail])
 
   // ─── 11. Open Dedicated In-App Direct Outreach Email Modal with Rich Formatted JD ──
-  const handleOpenEmailModal = async (cand) => {
+  const handleOpenEmailModal = async (cand, overrideJob = null) => {
     if (!cand) return
+    const targetJob = overrideJob || currentJob
     setOutreachCandidate(cand)
-    const rawTitle = currentJob?.title || cand.title || 'Technical Specialist'
+    const rawTitle = targetJob?.title || cand.title || 'Technical Specialist'
     const targetTitle = String(rawTitle).trim()
     // Prefer rawDescription when available so AST parses cleanly from original source without double overview blocks
-    const rawSourceText = currentJob?.rawDescription || currentJob?.description || currentJob?.fullDescription || ''
-    const ast = parseJobDescriptionToAST(rawSourceText, currentJob || {})
+    const rawSourceText = targetJob?.rawDescription || targetJob?.description || targetJob?.fullDescription || ''
+    const ast = parseJobDescriptionToAST(rawSourceText, targetJob || {})
 
     // Fetch saved recruiter signature on demand if not yet loaded
     let effectiveSignature = savedSignature
@@ -1655,9 +1717,9 @@ export default function MonsterSourcingModule({
     }
 
     // Resolve clear work arrangement (Remote / Hybrid / Onsite) for Subject Line
-    const rawModeText = `${currentJob?.workMode || ''} ${ast?.meta?.workMode || ''} ${rawSourceText}`.toLowerCase()
-    let resolvedWorkMode = ast?.meta?.workMode || currentJob?.workMode || 'Onsite'
-    if (/\bremote\b/i.test(currentJob?.workMode || '') || /\b100%\s*remote\b|\bfully\s*remote\b/i.test(rawModeText)) {
+    const rawModeText = `${targetJob?.workMode || ''} ${ast?.meta?.workMode || ''} ${rawSourceText}`.toLowerCase()
+    let resolvedWorkMode = ast?.meta?.workMode || targetJob?.workMode || 'Onsite'
+    if (/\bremote\b/i.test(targetJob?.workMode || '') || /\b100%\s*remote\b|\bfully\s*remote\b/i.test(rawModeText)) {
       resolvedWorkMode = 'Remote'
     } else if (/\bhybrid\b/i.test(rawModeText)) {
       resolvedWorkMode = 'Hybrid'
@@ -1667,13 +1729,13 @@ export default function MonsterSourcingModule({
       resolvedWorkMode = 'Onsite'
     }
 
-    const resolvedLocation = ast?.meta?.location || currentJob?.location || ''
+    const resolvedLocation = ast?.meta?.location || targetJob?.location || ''
     const escapeHtml = (str = '') => String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
 
-    const scrub = (txt = '') => scrubConfidentialClientInfo(txt, currentJob || {})
+    const scrub = (txt = '') => scrubConfidentialClientInfo(txt, targetJob || {})
     const scrubbedTitle = scrub(targetTitle)
     const hasModeInTitle = new RegExp(`\\b${resolvedWorkMode}\\b`, 'i').test(scrubbedTitle)
     setOutreachSubject(
@@ -1682,7 +1744,7 @@ export default function MonsterSourcingModule({
 
     // Compute real Duration strictly from JD start/end dates or explicit duration (never invent)
     const durationVal = ast?.specifications?.find(s => /^duration$/i.test(s.label))?.value ||
-      computeDurationLabel(ast?.meta?.startDate || currentJob?.startDate, ast?.meta?.endDate || currentJob?.endDate, currentJob?.duration)
+      computeDurationLabel(ast?.meta?.startDate || targetJob?.startDate, ast?.meta?.endDate || targetJob?.endDate, targetJob?.duration)
 
     // Strictly build top Summary Box with ONLY candidate-safe highlights: Title, Duration, Location, Work Mode, Interview Type
     // ZERO Client / Agency Name, ZERO Rate, ZERO Requisition ID, ZERO Submission Deadline
@@ -3981,8 +4043,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
             border: '1px solid #CBD5E1',
             boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
             width: '100%',
-            maxWidth: 780,
-            maxHeight: '90vh',
+            maxWidth: 940,
+            maxHeight: '92vh',
             display: 'flex',
             flexDirection: 'column',
             overflow: 'hidden'
@@ -4303,7 +4365,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
 
                   {/* Screening Questions */}
                   {aiMatchResult.screeningQuestions?.length > 0 && (
-                    <div style={{ padding: '12px 14px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                    <div style={{ padding: '12px 14px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, marginBottom: 16 }}>
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0F172A', marginBottom: 6 }}>
                         Recommended Screening Questions
                       </div>
@@ -4314,6 +4376,375 @@ ${plainSignaturePrefix}${finalSignatureText}`
                       </ul>
                     </div>
                   )}
+
+                  {/* ─── OTHER MATCHING OPEN REQUISITIONS + 2-3 REQ SIDE-BY-SIDE COMPARE ─── */}
+                  {(() => {
+                    const currentCleanId = String(aiMatchTargetReqId || aiMatchResult?.jobId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim()
+                    const otherReqs = multiReqMatches.filter(m => String(m.reqId) !== currentCleanId)
+                    const strongOrRelevantReqs = showAllSuggestedReqs ? otherReqs : otherReqs.filter(m => m.matchScore >= 35).slice(0, 6)
+                    const comparedRows = compareReqIds
+                      .map(cid => multiReqMatches.find(m => String(m.reqId) === String(cid)))
+                      .filter(Boolean)
+
+                    return (
+                      <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: 16 }}>
+                        <div style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                          marginBottom: 10
+                        }}>
+                          <div>
+                            <h4 style={{ margin: 0, fontSize: 13.5, fontWeight: 700, color: '#0F172A' }}>
+                              Other Matching Open Requisitions ({otherReqs.filter(m => m.matchScore >= 50).length} High/Moderate Fits Found)
+                            </h4>
+                            <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                              Check up to 3 requisitions to compare fit side-by-side, or click Inspect to scan in detail.
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {otherReqs.length >= 1 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const topOther = otherReqs.slice(0, 2).map(m => String(m.reqId))
+                                  const nextSet = [...new Set([currentCleanId, ...topOther].filter(Boolean))].slice(0, 3)
+                                  setCompareReqIds(nextSet)
+                                }}
+                                style={{
+                                  padding: '4px 10px',
+                                  borderRadius: 5,
+                                  border: '1px solid #C7D2FE',
+                                  backgroundColor: '#EEF2FF',
+                                  color: '#3730A3',
+                                  fontSize: 11.5,
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                Compare Top 3
+                              </button>
+                            )}
+                            {otherReqs.length > 6 && (
+                              <button
+                                type="button"
+                                onClick={() => setShowAllSuggestedReqs(prev => !prev)}
+                                style={{
+                                  padding: '4px 9px',
+                                  borderRadius: 5,
+                                  border: '1px solid #CBD5E1',
+                                  backgroundColor: '#FFFFFF',
+                                  color: '#475569',
+                                  fontSize: 11.5,
+                                  fontWeight: 600,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {showAllSuggestedReqs ? 'Top Only' : `Show All (${otherReqs.length})`}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isLoadingMultiReq ? (
+                          <div style={{ padding: '16px', textAlign: 'center', fontSize: 12, color: '#64748B', backgroundColor: '#F8FAFC', borderRadius: 8, border: '1px solid #E2E8F0' }}>
+                            Scanning {aiMatchCandidate.name} across all active requisitions...
+                          </div>
+                        ) : strongOrRelevantReqs.length === 0 ? (
+                          <div style={{ padding: '14px', textAlign: 'center', fontSize: 12, color: '#64748B', backgroundColor: '#F8FAFC', borderRadius: 8, border: '1px solid #E2E8F0' }}>
+                            No other active US requisitions scored above 35% for this profile.
+                            {otherReqs.length > 0 && !showAllSuggestedReqs && (
+                              <button
+                                type="button"
+                                onClick={() => setShowAllSuggestedReqs(true)}
+                                style={{ marginLeft: 8, color: '#2563EB', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600, fontSize: 12 }}
+                              >
+                                View all ({otherReqs.length})
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{ border: '1px solid #CBD5E1', borderRadius: 8, overflowX: 'auto', marginBottom: comparedRows.length >= 2 ? 16 : 0 }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, textAlign: 'left' }}>
+                              <thead>
+                                <tr style={{ backgroundColor: '#F1F5F9' }}>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'center', width: 58 }}>Compare</th>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 68 }}>Req #</th>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Role Title</th>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 120 }}>Location</th>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 76, textAlign: 'center' }}>Mode</th>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 88 }}>Deadline</th>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 92, textAlign: 'center' }}>Fit</th>
+                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 132, textAlign: 'right' }}>Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {strongOrRelevantReqs.map((m, idx) => {
+                                  const isChecked = compareReqIds.includes(String(m.reqId))
+                                  const fitColors = m.matchScore >= 80
+                                    ? { bg: '#ECFDF5', color: '#15803D', border: '#A7F3D0' }
+                                    : m.matchScore >= 65
+                                      ? { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' }
+                                      : m.matchScore >= 50
+                                        ? { bg: '#FFFBEB', color: '#B45309', border: '#FDE68A' }
+                                        : { bg: '#F8FAFC', color: '#475569', border: '#CBD5E1' }
+                                  const modeColors = m.workMode === 'Remote'
+                                    ? { bg: '#ECFDF5', color: '#047857', border: '#A7F3D0' }
+                                    : m.workMode === 'Hybrid'
+                                      ? { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' }
+                                      : { bg: '#FFF7ED', color: '#B45309', border: '#FDE68A' }
+                                  const isPushedReq = pushedIds.has(`${aiMatchCandidate.id}::${m.reqId}`)
+                                  return (
+                                    <tr key={m.reqId} style={{ backgroundColor: isChecked ? '#EFF6FF' : (idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC') }}>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'center' }}>
+                                        <input
+                                          type="checkbox"
+                                          checked={isChecked}
+                                          onChange={() => toggleCompareReqId(m.reqId)}
+                                          style={{ accentColor: '#2563EB', cursor: 'pointer', width: 14, height: 14 }}
+                                          title="Compare this requisition side-by-side"
+                                        />
+                                      </td>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
+                                        #{m.reqId}
+                                      </td>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', color: '#0F172A' }}>
+                                        <div style={{ fontWeight: 600 }}>{m.title}</div>
+                                        <div style={{ fontSize: 10.5, color: '#64748B' }}>{m.titleMatchLabel} · {m.matchingSkills.slice(0, 3).join(', ')}</div>
+                                      </td>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                                        {m.location}
+                                      </td>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                        <span style={{ display: 'inline-block', padding: '1px 6px', borderRadius: 4, fontSize: 10.5, fontWeight: 700, backgroundColor: modeColors.bg, color: modeColors.color, border: `1px solid ${modeColors.border}` }}>
+                                          {m.workMode}
+                                        </span>
+                                      </td>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', fontWeight: 600, color: '#0F172A', whiteSpace: 'nowrap' }}>
+                                        {m.deadline}
+                                      </td>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                        <span style={{ display: 'inline-block', padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 700, backgroundColor: fitColors.bg, color: fitColors.color, border: `1px solid ${fitColors.border}` }}>
+                                          {m.matchScore}% · {m.verdict}
+                                        </span>
+                                      </td>
+                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                        <div style={{ display: 'inline-flex', gap: 4 }}>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRunAiMatch(aiMatchCandidate, m.reqId)}
+                                            style={{
+                                              padding: '3px 7px',
+                                              borderRadius: 4,
+                                              border: '1px solid #BFDBFE',
+                                              backgroundColor: '#EFF6FF',
+                                              color: '#1D4ED8',
+                                              fontSize: 11,
+                                              fontWeight: 600,
+                                              cursor: 'pointer'
+                                            }}
+                                            title="Inspect full breakdown for this Requisition"
+                                          >
+                                            Inspect
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const jobObj = activeRequisitions.find(j => String(j.id) === String(m.reqId)) || { id: m.reqId, title: m.title, client: m.client }
+                                              handlePushToPipeline(aiMatchCandidate, jobObj)
+                                            }}
+                                            style={{
+                                              padding: '3px 7px',
+                                              borderRadius: 4,
+                                              border: 'none',
+                                              backgroundColor: isPushedReq ? '#16A34A' : '#0F172A',
+                                              color: '#FFFFFF',
+                                              fontSize: 11,
+                                              fontWeight: 600,
+                                              cursor: 'pointer'
+                                            }}
+                                          >
+                                            {isPushedReq ? 'Added' : 'Pipeline'}
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        {/* Side-by-Side 2-3 Requisition Comparison Matrix */}
+                        {comparedRows.length >= 2 && (
+                          <div style={{ marginTop: 14, padding: '12px 14px', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                              <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0F172A' }}>
+                                Side-by-Side Comparison ({comparedRows.length} Selected Requisitions)
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    comparedRows.forEach(m => {
+                                      const jobObj = activeRequisitions.find(j => String(j.id) === String(m.reqId)) || { id: m.reqId, title: m.title, client: m.client }
+                                      handlePushToPipeline(aiMatchCandidate, jobObj)
+                                    })
+                                  }}
+                                  style={{
+                                    padding: '4px 10px',
+                                    borderRadius: 5,
+                                    border: 'none',
+                                    backgroundColor: '#2563EB',
+                                    color: '#FFFFFF',
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  Add All {comparedRows.length} to Pipeline
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setCompareReqIds(currentCleanId ? [currentCleanId] : [])}
+                                  style={{
+                                    padding: '4px 9px',
+                                    borderRadius: 5,
+                                    border: '1px solid #CBD5E1',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#64748B',
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  Clear Compare
+                                </button>
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: `repeat(${comparedRows.length}, minmax(0, 1fr))`, gap: 10 }}>
+                              {comparedRows.map(m => {
+                                const isCurrent = String(m.reqId) === currentCleanId
+                                const jobObj = activeRequisitions.find(j => String(j.id) === String(m.reqId)) || { id: m.reqId, title: m.title, client: m.client, location: m.location, workMode: m.workMode }
+                                const fitBadge = m.matchScore >= 80
+                                  ? { bg: '#DCFCE7', color: '#15803D', border: '#86EFAC' }
+                                  : m.matchScore >= 65
+                                    ? { bg: '#DBEAFE', color: '#1D4ED8', border: '#93C5FD' }
+                                    : { bg: '#FEF3C7', color: '#B45309', border: '#FDE68A' }
+                                return (
+                                  <div
+                                    key={`cmp-${m.reqId}`}
+                                    style={{
+                                      backgroundColor: '#FFFFFF',
+                                      border: isCurrent ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
+                                      borderRadius: 8,
+                                      padding: '10px 12px',
+                                      display: 'flex',
+                                      flexDirection: 'column',
+                                      justifyContent: 'space-between',
+                                      gap: 8
+                                    }}
+                                  >
+                                    <div>
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 4 }}>
+                                        <span style={{ fontSize: 11, fontWeight: 700, color: '#1D4ED8' }}>
+                                          #{m.reqId} {isCurrent ? '· Current' : ''}
+                                        </span>
+                                        <span style={{ fontSize: 11, fontWeight: 800, padding: '1px 7px', borderRadius: 4, backgroundColor: fitBadge.bg, color: fitBadge.color, border: `1px solid ${fitBadge.border}` }}>
+                                          {m.matchScore}% · {m.verdict}
+                                        </span>
+                                      </div>
+                                      <div style={{ fontSize: 12.5, fontWeight: 700, color: '#0F172A', lineHeight: 1.35, marginBottom: 4 }}>
+                                        {m.title}
+                                      </div>
+                                      <div style={{ fontSize: 11, color: '#475569', marginBottom: 6 }}>
+                                        {m.location} · <strong>{m.workMode}</strong> · Due {m.deadline}
+                                      </div>
+                                      <div style={{ fontSize: 11, color: '#334155', marginBottom: 6 }}>
+                                        Title Fit: <strong>{m.titleMatchLabel}</strong>
+                                      </div>
+                                      <div style={{ marginBottom: 6 }}>
+                                        <div style={{ fontSize: 10, fontWeight: 700, color: '#15803D', textTransform: 'uppercase', marginBottom: 3 }}>
+                                          Matched ({m.matchingSkills.length})
+                                        </div>
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                                          {m.matchingSkills.slice(0, 4).map((sk, idx) => (
+                                            <span key={idx} style={{ fontSize: 10, backgroundColor: '#ECFDF5', color: '#15803D', border: '1px solid #A7F3D0', padding: '1px 5px', borderRadius: 3 }}>
+                                              {sk}
+                                            </span>
+                                          ))}
+                                          {m.matchingSkills.length === 0 && <span style={{ fontSize: 10.5, color: '#64748B' }}>None</span>}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div style={{ fontSize: 10, fontWeight: 700, color: '#B91C1C', textTransform: 'uppercase', marginBottom: 3 }}>
+                                          Missing ({m.missingSkills.length})
+                                        </div>
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                                          {m.missingSkills.slice(0, 3).map((sk, idx) => (
+                                            <span key={idx} style={{ fontSize: 10, backgroundColor: '#FEF2F2', color: '#B91C1C', border: '1px solid #FECACA', padding: '1px 5px', borderRadius: 3 }}>
+                                              {sk}
+                                            </span>
+                                          ))}
+                                          {m.missingSkills.length === 0 && <span style={{ fontSize: 10.5, color: '#15803D' }}>None</span>}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    <div style={{ display: 'flex', gap: 5, paddingTop: 6, borderTop: '1px solid #F1F5F9' }}>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setShowAiMatchModal(false)
+                                          handleOpenEmailModal(aiMatchCandidate, jobObj)
+                                        }}
+                                        style={{
+                                          flex: 1,
+                                          padding: '5px 8px',
+                                          borderRadius: 5,
+                                          border: '1px solid #BFDBFE',
+                                          backgroundColor: '#EFF6FF',
+                                          color: '#1D4ED8',
+                                          fontSize: 11,
+                                          fontWeight: 600,
+                                          cursor: 'pointer'
+                                        }}
+                                      >
+                                        Email for Req
+                                      </button>
+                                      {!isCurrent && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRunAiMatch(aiMatchCandidate, m.reqId)}
+                                          style={{
+                                            padding: '5px 8px',
+                                            borderRadius: 5,
+                                            border: '1px solid #CBD5E1',
+                                            backgroundColor: '#FFFFFF',
+                                            color: '#334155',
+                                            fontSize: 11,
+                                            fontWeight: 600,
+                                            cursor: 'pointer'
+                                          }}
+                                        >
+                                          Inspect
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })()}
                 </>
               ) : null}
             </div>
@@ -4332,8 +4763,9 @@ ${plainSignaturePrefix}${finalSignatureText}`
               <button
                 type="button"
                 onClick={() => {
+                  const activeJobObj = activeRequisitions.find(j => String(j.id) === String(aiMatchTargetReqId || aiMatchResult?.jobId)) || currentJob
                   setShowAiMatchModal(false)
-                  handleOpenEmailModal(aiMatchCandidate)
+                  handleOpenEmailModal(aiMatchCandidate, activeJobObj)
                 }}
                 style={{
                   backgroundColor: '#EFF6FF',
@@ -4354,22 +4786,29 @@ ${plainSignaturePrefix}${finalSignatureText}`
               </button>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <button
-                  type="button"
-                  onClick={() => handlePushToPipeline(aiMatchCandidate)}
-                  style={{
-                    backgroundColor: pushedIds.has(aiMatchCandidate.id) ? '#16A34A' : '#2563EB',
-                    color: '#FFFFFF',
-                    border: 'none',
-                    borderRadius: 6,
-                    padding: '6px 14px',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: 'pointer'
-                  }}
-                >
-                  {pushedIds.has(aiMatchCandidate.id) ? 'Added to Pipeline' : 'Add to Pipeline'}
-                </button>
+                {(() => {
+                  const inspectedId = String(aiMatchTargetReqId || aiMatchResult?.jobId || '')
+                  const inspectedJob = activeRequisitions.find(j => String(j.id) === inspectedId) || currentJob
+                  const isAddedInspected = pushedIds.has(`${aiMatchCandidate.id}::${inspectedId}`) || pushedIds.has(aiMatchCandidate.id)
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handlePushToPipeline(aiMatchCandidate, inspectedJob)}
+                      style={{
+                        backgroundColor: isAddedInspected ? '#16A34A' : '#2563EB',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        borderRadius: 6,
+                        padding: '6px 14px',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {isAddedInspected ? 'Added to Pipeline' : `Add to Req #${inspectedId || 'Pipeline'}`}
+                    </button>
+                  )
+                })()}
                 <button
                   type="button"
                   onClick={() => setShowAiMatchModal(false)}

@@ -14148,6 +14148,132 @@ ${(job.description || '').slice(0, 1500)}`;
   }
 });
 
+// POST /api/candidates/multi-req-match
+// Evaluates a single candidate against ALL open/active US requisitions for instant cross-JD recommendations & 2-3 req comparison
+app.post('/api/candidates/multi-req-match', express.json(), async (req, res) => {
+  try {
+    const {
+      candidateId = '',
+      candidateEmail = '',
+      candidateName = 'Candidate',
+      candidateRole = '',
+      candidateSkills = [],
+      candidateExperience = '5+ Years',
+      candidateLocation = 'United States',
+      candidateResumeText = '',
+      reqIds = []
+    } = req.body || {};
+
+    // Look up candidate record in store to guarantee real full resumeText if client had snippet only
+    const cidLower = String(candidateId || '').toLowerCase().trim();
+    const emailLower = String(candidateEmail || '').toLowerCase().trim();
+    const storedCand = (candidatesStore || []).find(c => {
+      const idHit = cidLower && (
+        String(c.id || '').toLowerCase() === cidLower ||
+        String(c.candidate_id || '').toLowerCase() === cidLower ||
+        String(c.canId || '').toLowerCase() === cidLower
+      );
+      const emHit = emailLower && emailLower !== '—' && String(c.email || '').toLowerCase().trim() === emailLower;
+      return idHit || emHit;
+    });
+
+    const effectiveResume = String(
+      (candidateResumeText && candidateResumeText.length > 100)
+        ? candidateResumeText
+        : (storedCand?.resumeText || storedCand?.resume_text || storedCand?.documents?.resume?.resumeText || candidateResumeText || storedCand?.summary || '')
+    );
+
+    const effectiveCandidate = {
+      id: candidateId || storedCand?.id || '',
+      name: candidateName || storedCand?.name || 'Candidate',
+      role: candidateRole || storedCand?.role || '',
+      skills: (Array.isArray(candidateSkills) && candidateSkills.length > 0) ? candidateSkills : (storedCand?.skills || []),
+      experience: candidateExperience || storedCand?.experience || '5+ Years',
+      location: candidateLocation || storedCand?.location || 'United States',
+      resumeText: effectiveResume
+    };
+
+    const filterReqSet = Array.isArray(reqIds) && reqIds.length > 0
+      ? new Set(reqIds.map(id => String(id).replace(/^J-/, '').replace(/^REQ-/, '').trim()))
+      : null;
+
+    // Filter active, open, unexpired US requisitions (exclude India & InfoOrigin 4-digit items)
+    const eligibleJobs = [];
+    const seenIds = new Set();
+    for (const j of (jobsStore || [])) {
+      if (!j || !isJobActiveAndOpen(j)) continue;
+      const rawId = String(j.id || j.jobId || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+      if (!rawId || seenIds.has(rawId)) continue;
+
+      const locStr = String(j.location || '').toLowerCase();
+      const srcStr = `${j.source || ''} ${j.originalSource || ''} ${j.client || ''} ${j.customer || ''} ${j.company || ''}`.toLowerCase();
+      const isIndia =
+        String(j.country || '').toLowerCase() === 'india' ||
+        j.countryId === '76415c4c-6968-454c-aabc-36c68a9b1f06' ||
+        /\b(india|pune|delhi|new delhi|noida|gurgaon|gurugram|hyderabad|bangalore|bengaluru|mumbai|chennai|kolkata|ahmedabad|gondia|nagpur|indore|jaipur|chandigarh)\b/i.test(locStr);
+      const isInfoOrigin = srcStr.includes('infoorigin') || srcStr.includes('info origin') || srcStr.includes('staffingorigin') || rawId.length === 4;
+      if (isIndia || isInfoOrigin) continue;
+
+      if (filterReqSet && !filterReqSet.has(rawId)) continue;
+      seenIds.add(rawId);
+      eligibleJobs.push({ job: j, rawId });
+    }
+
+    const matches = eligibleJobs.map(({ job, rawId }) => {
+      const evalRes = evaluateCandidateJobMatch(effectiveCandidate, job);
+      const desc = String(job.rawDescription || job.fullDescription || job.description || '');
+      let deadline = String(job.deadline || '').trim();
+      const dlMatch = desc.match(/\bSubmission\s*deadline\s*:?\s*([^\n\r<;]+)/i) || desc.match(/\bDeadline\s*:?\s*([^\n\r<;]+)/i);
+      if ((!deadline || /^immediate$/i.test(deadline)) && dlMatch && dlMatch[1]) {
+        deadline = dlMatch[1].split(/\b(?:Client|Interview|Description|Work|Note|Start|End)\b/i)[0].trim();
+      }
+      if (!deadline) deadline = 'Open';
+
+      const modeHint = `${job.workMode || ''} ${job.work_mode || ''} ${job.type || ''} ${desc.slice(0, 700)}`.toLowerCase();
+      let workMode = 'Onsite';
+      if (/\bhybrid\b/i.test(modeHint)) workMode = 'Hybrid';
+      else if (/\b100%\s*remote\b|\bfully\s*remote\b|\bremote\b/i.test(job.workMode || job.work_mode || '') || (/\bremote\b/i.test(modeHint) && !/\bonsite\b|\bin-office\b/i.test(job.workMode || ''))) workMode = 'Remote';
+
+      const score = Number(evalRes.matchScore ?? 0);
+      const verdict = score >= 80 ? 'Strong' : score >= 65 ? 'Good' : score >= 50 ? 'Moderate' : 'Low';
+      const titleVerdict = /exact|match/i.test(evalRes.titleMatchLabel || evalRes.titleMatchStatus || '')
+        ? 'Exact Match'
+        : /align/i.test(evalRes.titleMatchLabel || evalRes.titleMatchStatus || '')
+          ? 'Aligned'
+          : /adjac|partial/i.test(evalRes.titleMatchLabel || evalRes.titleMatchStatus || '')
+            ? 'Adjacent'
+            : 'Reviewed';
+
+      return {
+        reqId: rawId,
+        title: job.title || `Requisition #${rawId}`,
+        client: job.client || job.customer || 'Enterprise Client',
+        location: job.location || 'United States',
+        workMode,
+        deadline,
+        matchScore: score,
+        verdict,
+        titleMatchStatus: evalRes.titleMatchStatus,
+        titleMatchLabel: titleVerdict,
+        stateMatchLabel: evalRes.stateMatchLabel || 'US Resident',
+        expMatchLabel: evalRes.expMatchLabel || 'Evaluated',
+        matchingSkills: evalRes.matchingRequiredSkills || evalRes.matchingSkills || [],
+        missingSkills: evalRes.missingRequiredSkills || evalRes.missingSkills || [],
+        matchingPreferredSkills: evalRes.matchingPreferredSkills || []
+      };
+    }).sort((a, b) => b.matchScore - a.matchScore);
+
+    return res.json({
+      success: true,
+      totalEvaluated: matches.length,
+      matches
+    });
+  } catch (err) {
+    console.error('❌ Error in /api/candidates/multi-req-match:', err);
+    return res.status(500).json({ success: false, message: 'Server error evaluating multiple requisitions.' });
+  }
+});
+
 // POST /api/ai/agent
 // Universal SmartHire Gemini / Groq Personal AI Agent
 // Handles page-aware queries, candidate finding & matching, resume transformations, and coversheet actions
