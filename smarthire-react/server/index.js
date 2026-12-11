@@ -14231,6 +14231,13 @@ app.post('/api/candidates/multi-req-match', express.json(), async (req, res) => 
         .replace(/\s*(?:at\s+)?\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?(?:\s*(?:CST|CDT|EST|EDT|PST|PDT|MST|MDT|UTC|IST))?\.?$/i, '')
         .replace(/\.$/, '')
         .trim();
+      const isoDl = deadline.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+      const usDl = deadline.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+      if (isoDl) {
+        deadline = `${isoDl[2].padStart(2, '0')}/${isoDl[3].padStart(2, '0')}/${isoDl[1].slice(-2)}`;
+      } else if (usDl) {
+        deadline = `${usDl[1].padStart(2, '0')}/${usDl[2].padStart(2, '0')}/${usDl[3].slice(-2)}`;
+      }
       if (!deadline) deadline = 'Open';
 
       const modeHint = `${job.workMode || ''} ${job.work_mode || ''} ${job.type || ''} ${desc.slice(0, 700)}`.toLowerCase();
