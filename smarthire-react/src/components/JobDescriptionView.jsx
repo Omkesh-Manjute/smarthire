@@ -298,8 +298,8 @@ export default function JobDescriptionView({
         </div>
       )}
 
-      {/* Specifications / Position Overview Grid */}
-      {showOverviewGrid && ast.specifications && ast.specifications.length > 0 && (
+      {/* Specifications / Position Overview Grid (Never show Target Rate in JD View) */}
+      {showOverviewGrid && ast.specifications && ast.specifications.filter(s => !/target\s*rate|\brate\b/i.test(s.label || '')).length > 0 && (
         <div
           style={{
             marginBottom: 22,
@@ -329,7 +329,7 @@ export default function JobDescriptionView({
               gap: '12px 18px'
             }}
           >
-            {ast.specifications.map(s => (
+            {ast.specifications.filter(s => !/target\s*rate|\brate\b/i.test(s.label || '')).map(s => (
               <div key={s.label}>
                 <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                   {s.label}
@@ -417,57 +417,59 @@ export default function JobDescriptionView({
         }}
       >
         {/* About the Role / Summary */}
-        <section style={{ marginBottom: 24 }}>
-          <h3
-            style={{
-              margin: '0 0 12px',
-              fontSize: 15.5,
-              fontWeight: 700,
-              fontStyle: 'normal',
-              color: '#0f172a',
-              letterSpacing: '-0.01em'
-            }}
-          >
-            About the Role &amp; Project Summary
-          </h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {splitSummaryParagraphs(ast.summary).map((para, pIdx) => {
-              const isSubheading = /^[A-Z][A-Z0-9\s/,&()-]{6,}:?$/.test(para.trim());
-              if (isSubheading) {
+        {ast.summary && ast.summary.trim().length > 0 && (
+          <section style={{ marginBottom: (ast.responsibilities?.length > 0 || ast.requiredSkills?.length > 0 || ast.preferredSkills?.length > 0) ? 24 : 0 }}>
+            <h3
+              style={{
+                margin: '0 0 12px',
+                fontSize: 15.5,
+                fontWeight: 700,
+                fontStyle: 'normal',
+                color: '#0f172a',
+                letterSpacing: '-0.01em'
+              }}
+            >
+              About the Role &amp; Project Summary
+            </h3>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {splitSummaryParagraphs(ast.summary).map((para, pIdx) => {
+                const isSubheading = /^[A-Z][A-Z0-9\s/,&()-]{6,}:?$/.test(para.trim());
+                if (isSubheading) {
+                  return (
+                    <h4
+                      key={`p-${pIdx}`}
+                      style={{
+                        margin: '6px 0 0',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        color: '#0f172a',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em'
+                      }}
+                    >
+                      {para.replace(/:+$/, '')}
+                    </h4>
+                  );
+                }
                 return (
-                  <h4
+                  <p
                     key={`p-${pIdx}`}
                     style={{
-                      margin: '6px 0 0',
-                      fontSize: 13,
-                      fontWeight: 700,
-                      color: '#0f172a',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.04em'
+                      margin: 0,
+                      fontSize: 13.5,
+                      fontWeight: 400,
+                      fontStyle: 'normal',
+                      color: '#334155',
+                      lineHeight: 1.82
                     }}
                   >
-                    {para.replace(/:+$/, '')}
-                  </h4>
+                    {renderHighlightedJdLine(para)}
+                  </p>
                 );
-              }
-              return (
-                <p
-                  key={`p-${pIdx}`}
-                  style={{
-                    margin: 0,
-                    fontSize: 13.5,
-                    fontWeight: 400,
-                    fontStyle: 'normal',
-                    color: '#334155',
-                    lineHeight: 1.82
-                  }}
-                >
-                  {renderHighlightedJdLine(para)}
-                </p>
-              );
-            })}
-          </div>
-        </section>
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Key Roles & Responsibilities */}
         {ast.responsibilities && ast.responsibilities.length > 0 && (

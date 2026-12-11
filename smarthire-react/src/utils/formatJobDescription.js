@@ -333,6 +333,68 @@ export function cleanJobTitleWithPositionNumber(title = '', job = {}) {
 /**
  * Strips legacy emojis and decorative Unicode symbols (Rule 1 & Rule 8 compliance)
  */
+// Comprehensive helper to scrub client/agency names and confidential metadata from candidate-facing JD text
+export function scrubConfidentialClientInfo(rawText = '', jobMeta = {}) {
+  let out = String(rawText || '');
+  if (!out) return '';
+
+  const dynamicClients = [];
+  const rawClient = String(jobMeta?.client || jobMeta?.customer || jobMeta?.agency || '').trim();
+  if (rawClient && !/direct\s*client|enterprise\s*client|talent\s*pool|independent/i.test(rawClient)) {
+    dynamicClients.push(rawClient);
+    const noParens = rawClient.replace(/\([^)]*\)/g, '').trim();
+    if (noParens && noParens.length >= 3) dynamicClients.push(noParens);
+    const parenMatches = rawClient.match(/\(([^)]+)\)/g) || [];
+    parenMatches.forEach(m => {
+      const inner = m.replace(/[()]/g, '').trim();
+      if (inner.length >= 2) dynamicClients.push(inner);
+    });
+    noParens.split(/[-–—/]/).forEach(part => {
+      const cleanP = part.trim();
+      if (cleanP.length >= 4) dynamicClients.push(cleanP);
+    });
+  }
+
+  for (const cName of [...new Set(dynamicClients)].sort((a, b) => b.length - a.length)) {
+    const esc = cName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\b${esc}\\b`, 'gi'), 'our Direct Client');
+  }
+
+  // Known state / government agency acronyms and multi-word agency names
+  out = out
+    .replace(/\b(?:Client\s*Info|Client\s*Name|End\s*Client|Client\s*\/\s*Agency|Agency)\s*:?\s*[^\n\r;]+/gi, '')
+    .replace(/\b(?:VDOT|VDH|NCDOT|NCDIT|NC\s*DHHS(?:-PH)?|NCDHHS(?:-PH)?|NC\s*FAST|DHHS|VRS|ETF|IN-?IDOH|IDOH|WEC|GDHS|TN\s*DOH|TN\s*DOE|OCFS|NYSED|CalPERS|TxDOT|FDOT)\b/gi, 'the Client')
+    .replace(/\b(?:Indiana|Wisconsin|North Carolina|Virginia|Georgia|Tennessee|Ohio|Texas|Florida|California|New York|Illinois|Pennsylvania|Maryland|South Carolina|Michigan|Minnesota)\s+(?:Department|Dept\.?|Board|Commission|Elections\s+Commission|Division|Office|Authority|Agency)\s+(?:of\s+[A-Za-z&\s,-]{2,45})?/gi, 'the Direct Client')
+    .replace(/\bat\s+(?:the\s+Client|our\s+Direct\s+Client)\s+Headquarters\b/gi, 'at the Client Headquarters')
+    .replace(/\(\s*the Client\s*\)|\(\s*our Direct Client\s*\)/gi, '')
+    // Scrub submission deadline, req ID, and rate mentions
+    .replace(/\b(?:Submission\s*deadline|Requisition\s*ID|Req\s*#?|Req\s*ID|Target\s*Rate|Bill\s*Rate|Pay\s*Rate)\s*:?\s*[^\n\r;•]+/gi, '')
+    .replace(/\$\s*\d+(?:\.\d{1,2})?\s*\/\s*hr(?:\s*\([^)]*\))?/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return out;
+}
+
+export function computeDurationLabel(startDateStr = '', endDateStr = '', explicitDuration = '') {
+  const s = String(startDateStr || '').trim();
+  const e = String(endDateStr || '').trim();
+  if (explicitDuration && String(explicitDuration).trim()) {
+    return String(explicitDuration).trim();
+  }
+  if (!s && !e) return '';
+  if (s && e) {
+    const ds = new Date(s);
+    const de = new Date(e);
+    if (!isNaN(ds.getTime()) && !isNaN(de.getTime()) && de > ds) {
+      const months = Math.max(1, Math.round((de.getTime() - ds.getTime()) / (1000 * 60 * 60 * 24 * 30.4375)));
+      return `${months} Months (${s} – ${e})`;
+    }
+    return `${s} – ${e}`;
+  }
+  return s ? `Starting ${s}` : `Through ${e}`;
+}
+
 export function stripLegacyEmojis(str = '') {
   if (typeof str !== 'string') return '';
   return str
@@ -413,13 +475,13 @@ export function parseJobDescriptionToAST(rawText = '', jobMeta = {}) {
     }
   }
 
-  let startDate = '';
+  let startDate = metaObj.startDate || '';
   const startMatch = text.match(/\bStart\s*date\s*:?\s*([^\n\r<]+)/i);
-  if (startMatch) startDate = startMatch[1].split(/End|Submission|Client|Interview|Description/i)[0].trim();
+  if (!startDate && startMatch) startDate = startMatch[1].split(/End|Submission|Client|Interview|Description/i)[0].trim();
 
-  let endDate = '';
+  let endDate = metaObj.endDate || '';
   const endMatch = text.match(/\bEnd\s*Date\s*:?\s*([^\n\r<]+)/i);
-  if (endMatch) endDate = endMatch[1].split(/Submission|Client|Interview|Description/i)[0].trim();
+  if (!endDate && endMatch) endDate = endMatch[1].split(/Submission|Client|Interview|Description/i)[0].trim();
 
   let deadline = metaObj.deadline || '';
   const deadlineMatch = text.match(/\bSubmission\s*deadline\s*:?\s*([^\n\r<]+)/i) ||
@@ -579,23 +641,13 @@ export function parseJobDescriptionToAST(rawText = '', jobMeta = {}) {
     });
 
     if (!summary) {
-      summary = summaryLines.join(' ').trim() ||
-        `The client is seeking a qualified, results-driven professional to support enterprise operations and solution delivery. This role contributes to project milestones within an agile, collaborative environment.`;
+      summary = summaryLines.join(' ').trim();
     }
     if (responsibilities.length === 0) {
-      responsibilities = respLines.length > 0 ? respLines : [
-        'Oversee end-to-end implementation and support lifecycle in a collaborative environment.',
-        'Collaborate with cross-functional technical teams, business stakeholders, and project managers.',
-        'Ensure high standards of system integration, compliance controls, and comprehensive documentation.',
-        'Support ongoing maintenance, testing, and continuous improvement initiatives.'
-      ];
+      responsibilities = respLines;
     }
-    if (requiredSkills.length === 0) {
-      requiredSkills = reqSkillLines.length > 0 ? reqSkillLines : [
-        'Core Technical Proficiency in required functional & technical domain',
-        'Experience with system architecture, workflow design, and access controls',
-        'Strong problem-solving, documentation, and stakeholder collaboration capabilities'
-      ];
+    if (requiredSkills.length === 0 && reqSkillLines.length > 0) {
+      requiredSkills = reqSkillLines;
     }
     if (preferredSkills.length === 0 && prefSkillLines.length > 0) {
       preferredSkills = prefSkillLines;
@@ -612,6 +664,8 @@ export function parseJobDescriptionToAST(rawText = '', jobMeta = {}) {
     .join('\n')
     .trim();
 
+  const durationLabel = computeDurationLabel(startDate, endDate, metaObj.duration);
+
   const specifications = [
     { label: 'Position Title', value: title || 'Technical Specialist' },
     { label: 'Requisition ID', value: `#${reqId}` },
@@ -621,7 +675,7 @@ export function parseJobDescriptionToAST(rawText = '', jobMeta = {}) {
     { label: 'Employment Type', value: employmentType },
     { label: 'Interview Type', value: interviewType },
   ];
-  if (rate) specifications.push({ label: 'Target Rate', value: rate });
+  if (durationLabel) specifications.push({ label: 'Duration', value: durationLabel });
   if (startDate) specifications.push({ label: 'Target Start Date', value: startDate });
   if (endDate) specifications.push({ label: 'Target End Date', value: endDate });
   if (deadline) specifications.push({ label: 'Submission Deadline', value: deadline });

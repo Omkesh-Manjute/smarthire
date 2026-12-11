@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import JobDescriptionView from '../components/JobDescriptionView'
-import { parseJobDescriptionToAST, formatJobDescriptionText } from '../utils/formatJobDescription'
+import { parseJobDescriptionToAST, formatJobDescriptionText, scrubConfidentialClientInfo, computeDurationLabel } from '../utils/formatJobDescription'
 
 // Standard corporate SVG line icons adhering strictly to Rule 8 (Zero Unrequested Emojis)
 export const IconMonster = ({ size = 16, color = 'currentColor' }) => (
@@ -1421,39 +1421,58 @@ export default function MonsterSourcingModule({
     }
 
     const resolvedLocation = ast?.meta?.location || currentJob?.location || ''
-    const hasModeInTitle = new RegExp(`\\b${resolvedWorkMode}\\b`, 'i').test(targetTitle)
-    setOutreachSubject(
-      `Immediate Opportunity: ${targetTitle}${hasModeInTitle ? '' : ` (${resolvedWorkMode}${resolvedLocation ? ` - ${resolvedLocation}` : ''})`}`
-    )
-
-    // Strictly EXCLUDE Requisition ID, Rate, and Submission Deadline from candidate outreach
-    const safeSpecs = (ast.specifications || []).filter(s =>
-      !/requisition\s*id|req\s*id|\brate\b|deadline|position\s*number/i.test(s.label || '')
-    )
-
     const escapeHtml = (str = '') => String(str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
 
-    const safeResponsibilities = (ast.responsibilities || []).filter(
-      r => !/submission\s*deadline|requisition\s*id|\brate\b.*\$\d+/i.test(r)
-    )
-    const safeReqSkills = (ast.requiredSkills || []).filter(
-      s => !/submission\s*deadline|requisition\s*id|\brate\b.*\$\d+/i.test(s)
-    )
-    const safePrefSkills = (ast.preferredSkills || []).filter(
-      s => !/submission\s*deadline|requisition\s*id|\brate\b.*\$\d+/i.test(s)
+    const scrub = (txt = '') => scrubConfidentialClientInfo(txt, currentJob || {})
+    const scrubbedTitle = scrub(targetTitle)
+    const hasModeInTitle = new RegExp(`\\b${resolvedWorkMode}\\b`, 'i').test(scrubbedTitle)
+    setOutreachSubject(
+      `Immediate Opportunity: ${scrubbedTitle}${hasModeInTitle ? '' : ` (${resolvedWorkMode}${resolvedLocation ? ` - ${resolvedLocation}` : ''})`}`
     )
 
-    const cleanSummaryText = String(ast.summary || '')
-      .replace(/POSITION OVERVIEW[\s\S]*?(?=\n\n|$)/i, '')
-      .trim()
+    // Compute real Duration strictly from JD start/end dates or explicit duration (never invent)
+    const durationVal = ast?.specifications?.find(s => /^duration$/i.test(s.label))?.value ||
+      computeDurationLabel(ast?.meta?.startDate || currentJob?.startDate, ast?.meta?.endDate || currentJob?.endDate, currentJob?.duration)
 
-    // Plain-text version (clean, no === banners, no rate/reqId/deadline, no duplicate overview)
+    // Strictly build top Summary Box with ONLY candidate-safe highlights: Title, Duration, Location, Work Mode, Interview Type
+    // ZERO Client / Agency Name, ZERO Rate, ZERO Requisition ID, ZERO Submission Deadline
+    const boxRows = [
+      { label: 'Position Title', value: scrubbedTitle, accent: true },
+      ...(durationVal ? [{ label: 'Duration', value: durationVal, accent: false }] : []),
+      ...(resolvedLocation ? [{ label: 'Location', value: resolvedLocation, accent: true }] : []),
+      ...(resolvedWorkMode ? [{ label: 'Work Mode', value: resolvedWorkMode, accent: true }] : []),
+      ...(ast?.meta?.interviewType ? [{ label: 'Interview Type', value: scrub(ast.meta.interviewType), accent: false }] : [])
+    ]
+
+    const isConfidentialLine = (line = '') =>
+      /\b(?:submission\s*deadline|requisition\s*id|req\s*#|target\s*rate|bill\s*rate|pay\s*rate)\b|\$\s*\d+(?:\.\d{1,2})?\s*\/\s*hr/i.test(line)
+
+    const safeResponsibilities = (ast.responsibilities || [])
+      .map(r => scrub(r))
+      .filter(r => r && r.length > 5 && !isConfidentialLine(r))
+
+    const safeReqSkills = (ast.requiredSkills || [])
+      .map(s => scrub(s))
+      .filter(s => s && s.length > 2 && !isConfidentialLine(s))
+
+    const safePrefSkills = (ast.preferredSkills || [])
+      .map(s => scrub(s))
+      .filter(s => s && s.length > 2 && !isConfidentialLine(s))
+
+    const cleanSummaryText = scrub(
+      String(ast.summary || '')
+        .replace(/POSITION OVERVIEW[\s\S]*?(?=\n\n|$)/i, '')
+        .trim()
+    )
+
+    // Plain-text version (bordered Position Overview box + real structured JD only)
     const textSections = []
-    if (safeSpecs.length > 0) {
-      textSections.push('POSITION OVERVIEW\n' + safeSpecs.map(s => `• ${s.label}: ${s.value}`).join('\n'))
+    if (boxRows.length > 0) {
+      const boxLines = boxRows.map(r => `  • ${r.label}: ${r.value}`).join('\n')
+      textSections.push(`+--------------------------------------------------+\n  POSITION OVERVIEW\n${boxLines}\n+--------------------------------------------------+`)
     }
     if (cleanSummaryText) {
       textSections.push(`ABOUT THE ROLE\n${cleanSummaryText}`)
@@ -1469,13 +1488,17 @@ export default function MonsterSourcingModule({
     }
 
     const recName = String(currentUser?.name || '').trim() || 'Omkesh Manjute'
-    const matchedSkillsPreview = cand.skills.slice(0, 3).map(safeSkillLabel).filter(Boolean).join(', ')
+    const matchedSkillsPreview = (cand.skills || [])
+      .map(safeSkillLabel)
+      .filter(s => s && !/enterprise architecture|systems design|software engineering/i.test(s))
+      .slice(0, 3)
+      .join(', ')
 
     const draftedBody = `Hi ${cand.name},
 
 I hope this email finds you well.
 
-I reviewed your background${matchedSkillsPreview ? ` in ${matchedSkillsPreview}` : ''} and wanted to reach out regarding an immediate ${resolvedWorkMode} opening for ${targetTitle}${resolvedLocation ? ` in ${resolvedLocation}` : ''}.
+I wanted to reach out regarding an immediate ${resolvedWorkMode} opening for ${scrubbedTitle}${resolvedLocation ? ` in ${resolvedLocation}` : ''}${matchedSkillsPreview ? `, given your experience with ${matchedSkillsPreview}` : ''}.
 
 ${textSections.join('\n\n')}
 
@@ -1487,28 +1510,73 @@ Best regards,
 ${recName}
 ${activeUserEmail}`
 
-    // Rich HTML version with clean bold headings and key highlights
-    const highlightStyle = 'background-color: #FEF08A; color: #0F172A; font-weight: 700; padding: 1px 5px; border-radius: 3px;'
-    const headingStyle = 'font-size: 13.5px; font-weight: 700; color: #0F172A; margin: 14px 0 6px 0; text-transform: uppercase; letter-spacing: 0.03em;'
-    const specListHtml = safeSpecs.map(s => {
-      const label = s.label || ''
-      const val = escapeHtml(s.value || '')
-      const isHighlight = /position\s*title|work\s*location|work\s*arrangement/i.test(label)
-      return `<li style="margin-bottom: 4px;"><strong>${escapeHtml(label)}:</strong> ${isHighlight ? `<span style="${highlightStyle}">${val}</span>` : `<strong>${val}</strong>`}</li>`
-    }).join('')
+    // Format bold keywords/lead-ins cleanly inside HTML email without inventing words
+    const formatEmailLineHtml = (rawStr = '') => {
+      const esc = escapeHtml(rawStr.trim())
+      const colonIdx = esc.indexOf(':')
+      let withLabel = esc
+      if (colonIdx > 1 && colonIdx <= 44 && !/^https?:/i.test(esc)) {
+        withLabel = `<strong style="color:#0F172A;">${esc.slice(0, colonIdx + 1)}</strong>${esc.slice(colonIdx + 1)}`
+      }
+      return withLabel.replace(
+        /(\b\d+\s*(?:\+|-\s*\d+)?\s*(?:years?|yrs?)\b|\b(?:SQL|MSSQL|MS SQL|MySQL|PostgreSQL|Oracle|NoSQL|Snowflake|\.NET\s*Core|\.NET|ASP\.NET|C#|Java\b|Python|JavaScript|TypeScript|React|Angular|Node\.js|AWS|Azure|GCP|Docker|Kubernetes|Terraform|CI\/CD|DevOps|JIRA|Agile|Scrum|PMBOK|PMO|BRD|FRD|RTM|UAT|SDLC|REST\s*APIs?|Microservices|SAML|SSO|IIS|Linux|Windows\s*Server|Power\s*BI|Tableau|SharePoint|ServiceNow|Salesforce|HIPAA|WCAG|HL7|Selenium|Postman)\b)/gi,
+        '<strong style="color:#0F172A;">$1</strong>'
+      )
+    }
 
-    const draftedHtml = `<div style="font-family: 'Segoe UI', Arial, sans-serif; font-size: 13.5px; line-height: 1.65; color: #1E293B;">
-  <p style="margin: 0 0 10px 0;">Hi <strong>${escapeHtml(cand.name)}</strong>,</p>
-  <p style="margin: 0 0 10px 0;">I hope this email finds you well.</p>
-  <p style="margin: 0 0 14px 0;">I reviewed your background${matchedSkillsPreview ? ` in <strong>${escapeHtml(matchedSkillsPreview)}</strong>` : ''} and wanted to reach out regarding an immediate <span style="${highlightStyle}">${escapeHtml(resolvedWorkMode)}</span> opening for <span style="${highlightStyle}">${escapeHtml(targetTitle)}</span>${resolvedLocation ? ` in <strong>${escapeHtml(resolvedLocation)}</strong>` : ''}.</p>
-  ${safeSpecs.length > 0 ? `<div style="${headingStyle}">Position Overview</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${specListHtml}</ul>` : ''}
-  ${cleanSummaryText ? `<div style="${headingStyle}">About the Role</div><p style="margin: 0 0 12px 0;">${escapeHtml(cleanSummaryText)}</p>` : ''}
-  ${safeResponsibilities.length > 0 ? `<div style="${headingStyle}">Key Roles &amp; Responsibilities</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${safeResponsibilities.map(r => `<li style="margin-bottom: 4px;">${escapeHtml(r)}</li>`).join('')}</ul>` : ''}
-  ${safeReqSkills.length > 0 ? `<div style="${headingStyle}">Required Qualifications &amp; Skills</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${safeReqSkills.map(s => `<li style="margin-bottom: 4px;"><strong>${escapeHtml(s)}</strong></li>`).join('')}</ul>` : ''}
-  ${safePrefSkills.length > 0 ? `<div style="${headingStyle}">Preferred Qualifications</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${safePrefSkills.map(s => `<li style="margin-bottom: 4px;">${escapeHtml(s)}</li>`).join('')}</ul>` : ''}
-  <p style="margin: 14px 0 10px 0;">If you are interested and available, please reply with your <strong>updated resume</strong>, <strong>best contact number</strong>, and availability for an interview.</p>
-  <p style="margin: 0 0 12px 0;">Looking forward to hearing from you.</p>
-  <p style="margin: 0;">Best regards,<br/><strong>${escapeHtml(recName)}</strong><br/>${escapeHtml(activeUserEmail)}</p>
+    // Split long summary paragraphs cleanly so Gmail/Outlook renders readable spacing
+    const summaryParagraphsHtml = cleanSummaryText
+      ? cleanSummaryText
+          .replace(/\s+(?=(?:KNOWLEDGE,\s*SKILLS\s+AND\s+ABILITIES(?:\s*\/\s*COMPETENCIES)?|REQUIRED\s+QUALIFICATIONS(?:\s*&\s*SKILLS)?|PREFERRED\s+QUALIFICATIONS|CORE\s+RESPONSIBILITIES|PROJECT\s+OVERVIEW)\s*:?)/g, '\n\n')
+          .split(/\n{1,2}/)
+          .map(p => p.trim())
+          .filter(Boolean)
+          .map(p => {
+            if (/^[A-Z][A-Z0-9\s/,&()-]{6,}:?$/.test(p)) {
+              return `<div style="margin:10px 0 4px 0; font-size:12.5px; font-weight:700; color:#0F172A; text-transform:uppercase; letter-spacing:0.03em;">${escapeHtml(p.replace(/:+$/, ''))}</div>`
+            }
+            return `<p style="margin:0 0 10px 0; line-height:1.7; color:#334155;">${formatEmailLineHtml(p)}</p>`
+          })
+          .join('')
+      : ''
+
+    // Crisp Executive Top Summary Box (Title, Duration, Location, Work Mode — Zero Rate/ReqId/Deadline/Client)
+    const summaryBoxHtml = boxRows.length > 0 ? `
+  <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:separate; border-spacing:0; background-color:#F8FAFC; border:1px solid #CBD5E1; border-left:4px solid #2563EB; border-radius:8px; margin:14px 0 18px 0;">
+    <tbody>
+      <tr>
+        <td style="padding:12px 16px 6px 16px; font-size:11px; font-weight:700; color:#1E40AF; text-transform:uppercase; letter-spacing:0.06em; border-bottom:1px solid #E2E8F0;" colspan="2">
+          Position Summary
+        </td>
+      </tr>
+      ${boxRows.map((row, idx) => `
+      <tr>
+        <td style="padding:${idx === 0 ? '10px' : '6px'} 12px ${idx === boxRows.length - 1 ? '10px' : '6px'} 16px; width:155px; font-size:12.5px; font-weight:600; color:#475569; vertical-align:top;${idx < boxRows.length - 1 ? ' border-bottom:1px solid #EEF2F7;' : ''}">
+          ${escapeHtml(row.label)}
+        </td>
+        <td style="padding:${idx === 0 ? '10px' : '6px'} 16px ${idx === boxRows.length - 1 ? '10px' : '6px'} 8px; font-size:13px; font-weight:700; color:#0F172A; vertical-align:top;${idx < boxRows.length - 1 ? ' border-bottom:1px solid #EEF2F7;' : ''}">
+          ${row.label === 'Work Mode'
+            ? `<span style="display:inline-block; background-color:#DBEAFE; color:#1D4ED8; padding:2px 8px; border-radius:4px; font-size:12px; font-weight:700;">${escapeHtml(row.value)}</span>`
+            : escapeHtml(row.value)}
+        </td>
+      </tr>`).join('')}
+    </tbody>
+  </table>` : ''
+
+    const headingStyle = 'font-size:13px; font-weight:700; color:#0F172A; margin:18px 0 8px 0; padding-bottom:4px; border-bottom:1px solid #E2E8F0; text-transform:uppercase; letter-spacing:0.04em;'
+
+    const draftedHtml = `<div style="font-family:'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; font-size:13.5px; line-height:1.7; color:#1E293B;">
+  <p style="margin:0 0 10px 0;">Hi <strong>${escapeHtml(cand.name)}</strong>,</p>
+  <p style="margin:0 0 10px 0;">I hope this email finds you well.</p>
+  <p style="margin:0 0 12px 0;">I wanted to reach out regarding an immediate <strong>${escapeHtml(resolvedWorkMode)}</strong> opening for <strong>${escapeHtml(scrubbedTitle)}</strong>${resolvedLocation ? ` in <strong>${escapeHtml(resolvedLocation)}</strong>` : ''}${matchedSkillsPreview ? `, given your experience with <strong>${escapeHtml(matchedSkillsPreview)}</strong>` : ''}.</p>
+  ${summaryBoxHtml}
+  ${summaryParagraphsHtml ? `<div style="${headingStyle}">About the Role</div>${summaryParagraphsHtml}` : ''}
+  ${safeResponsibilities.length > 0 ? `<div style="${headingStyle}">Key Roles &amp; Responsibilities</div><ul style="margin:0 0 14px 0; padding-left:20px;">${safeResponsibilities.map(r => `<li style="margin-bottom:7px; line-height:1.65;">${formatEmailLineHtml(r)}</li>`).join('')}</ul>` : ''}
+  ${safeReqSkills.length > 0 ? `<div style="${headingStyle}">Required Qualifications &amp; Skills</div><ul style="margin:0 0 14px 0; padding-left:20px;">${safeReqSkills.map(s => `<li style="margin-bottom:7px; line-height:1.65;">${formatEmailLineHtml(s)}</li>`).join('')}</ul>` : ''}
+  ${safePrefSkills.length > 0 ? `<div style="${headingStyle}">Preferred Qualifications</div><ul style="margin:0 0 14px 0; padding-left:20px;">${safePrefSkills.map(s => `<li style="margin-bottom:7px; line-height:1.65;">${formatEmailLineHtml(s)}</li>`).join('')}</ul>` : ''}
+  <p style="margin:16px 0 10px 0;">If you are interested and available, please reply with your <strong>updated resume</strong>, <strong>best contact number</strong>, and <strong>availability for an interview</strong>.</p>
+  <p style="margin:0 0 12px 0;">Looking forward to hearing from you.</p>
+  <p style="margin:0;">Best regards,<br/><strong>${escapeHtml(recName)}</strong><br/>${escapeHtml(activeUserEmail)}</p>
 </div>`
 
     setOutreachEmailBody(draftedBody)
