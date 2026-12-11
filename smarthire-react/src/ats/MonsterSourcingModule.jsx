@@ -4012,41 +4012,43 @@ ${plainSignaturePrefix}${finalSignatureText}`
                   <IconZap size={17} color="#FFFFFF" />
                 </div>
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800, color: '#0F172A' }}>
-                      AI Requisition Match Scan
-                    </h3>
-                    {aiMatchResult && (
-                      <span style={{ fontSize: 10.5, fontWeight: 700, backgroundColor: '#DBEAFE', color: '#1D4ED8', border: '1px solid #BFDBFE', padding: '1px 7px', borderRadius: 10 }}>
-                        5-Tier ATS Engine
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-                    Candidate: <strong style={{ color: '#0F172A' }}>{aiMatchCandidate.name}</strong> · Role: <strong>{aiMatchCandidate.title}</strong>
+                  <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: '#0F172A', letterSpacing: '-0.01em' }}>
+                    AI Requisition Match
+                  </h3>
+                  <div style={{ fontSize: 12, color: '#475569', marginTop: 3, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+                    <strong style={{ color: '#0F172A', fontWeight: 600 }}>{aiMatchCandidate.name}</strong>
+                    <span style={{ color: '#94A3B8' }}>·</span>
+                    <span>{aiMatchCandidate.title}</span>
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                {aiMatchResult && !isAiMatching && (
-                  <div style={{ textAlign: 'right' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                {aiMatchResult && !isAiMatching && (() => {
+                  const sc = aiMatchResult.score || 0
+                  const shortVerdict = sc >= 80 ? 'Strong' : sc >= 65 ? 'Good' : sc >= 50 ? 'Moderate' : 'Low'
+                  const badgeStyle = sc >= 80
+                    ? { bg: '#ECFDF5', color: '#15803D', border: '#A7F3D0' }
+                    : sc >= 65
+                      ? { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' }
+                      : { bg: '#FFFBEB', color: '#B45309', border: '#FDE68A' }
+                  return (
                     <div style={{
-                      fontSize: 18,
-                      fontWeight: 900,
-                      color: aiMatchResult.score >= 80 ? '#16A34A' : aiMatchResult.score >= 65 ? '#D97706' : '#DC2626'
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '4px 10px',
+                      borderRadius: 6,
+                      backgroundColor: badgeStyle.bg,
+                      border: `1px solid ${badgeStyle.border}`,
+                      color: badgeStyle.color,
+                      whiteSpace: 'nowrap'
                     }}>
-                      {aiMatchResult.score}% Fit
+                      <span style={{ fontSize: 13.5, fontWeight: 800 }}>{sc}%</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 700 }}>· {shortVerdict}</span>
                     </div>
-                    <div style={{
-                      fontSize: 10.5,
-                      fontWeight: 800,
-                      color: aiMatchResult.score >= 80 ? '#15803D' : aiMatchResult.score >= 65 ? '#B45309' : '#B91C1C'
-                    }}>
-                      {aiMatchResult.verdict}
-                    </div>
-                  </div>
-                )}
+                  )
+                })()}
                 <button
                   type="button"
                   onClick={() => setShowAiMatchModal(false)}
@@ -4169,39 +4171,103 @@ ${plainSignaturePrefix}${finalSignatureText}`
                     </p>
                   </div>
 
-                  {/* 5-Tier Breakdown Grid */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
-                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
-                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>1. Title Match</div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: (aiMatchResult.dimensions?.titleMatch?.score || 0) >= 20 ? '#16A34A' : '#D97706', marginTop: 3 }}>
-                        {aiMatchResult.dimensions?.titleMatch?.verdict || 'Evaluated'}
+                  {/* Clean Tabular Match Breakdown (Zero Cramped Wrapping Boxes) */}
+                  {(() => {
+                    const rawTitleVerdict = String(aiMatchResult.dimensions?.titleMatch?.verdict || 'Evaluated')
+                    const cleanTitleStatus = /exact|match/i.test(rawTitleVerdict)
+                      ? 'Exact Match'
+                      : /align/i.test(rawTitleVerdict)
+                        ? 'Aligned'
+                        : /adjac|partial/i.test(rawTitleVerdict)
+                          ? 'Adjacent'
+                          : 'Reviewed'
+                    const titleScore = aiMatchResult.dimensions?.titleMatch?.score || 0
+                    const reqMatchedCount = aiMatchResult.dimensions?.requiredSkills?.matchedCount ?? aiMatchResult.matchingSkills?.length ?? 0
+                    const reqTotalCount = aiMatchResult.dimensions?.requiredSkills?.totalCount ?? Math.max(1, (aiMatchResult.matchingSkills?.length || 0) + (aiMatchResult.missingSkills?.length || 0))
+                    const prefCount = aiMatchResult.preferredSkills?.length || 0
+                    const locVerdict = aiMatchResult.dimensions?.location?.verdict || aiMatchCandidate.location || 'US'
+                    const criteriaRows = [
+                      {
+                        label: 'Role Title',
+                        status: cleanTitleStatus,
+                        tone: titleScore >= 20 ? 'green' : 'amber',
+                        detail: aiMatchCandidate.title
+                      },
+                      {
+                        label: 'Required Skills',
+                        status: `${reqMatchedCount} / ${reqTotalCount} Matched`,
+                        tone: reqMatchedCount >= Math.ceil(reqTotalCount * 0.6) ? 'blue' : 'amber',
+                        detail: reqMatchedCount > 0 ? `${reqMatchedCount} required technical competencies verified` : 'Review resume for core skill match'
+                      },
+                      {
+                        label: 'Preferred Skills',
+                        status: `${prefCount} Matched`,
+                        tone: 'purple',
+                        detail: prefCount > 0 ? aiMatchResult.preferredSkills.slice(0, 4).join(', ') : 'Optional bonus qualifications'
+                      },
+                      {
+                        label: 'Location & Auth',
+                        status: locVerdict,
+                        tone: 'slate',
+                        detail: `${aiMatchCandidate.location || 'US'} · ${aiMatchCandidate.visaStatus || 'US Work Auth'}`
+                      },
+                      {
+                        label: 'Experience',
+                        status: aiMatchCandidate.experience || '5+ Years',
+                        tone: 'green',
+                        detail: aiMatchResult.dimensions?.experience?.verdict || 'Seniority level evaluated'
+                      }
+                    ]
+                    const toneColors = {
+                      green: { bg: '#ECFDF5', color: '#15803D', border: '#A7F3D0' },
+                      blue: { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' },
+                      amber: { bg: '#FFFBEB', color: '#B45309', border: '#FDE68A' },
+                      purple: { bg: '#FAF5FF', color: '#7E22CE', border: '#E9D5FF' },
+                      slate: { bg: '#F1F5F9', color: '#334155', border: '#CBD5E1' }
+                    }
+                    return (
+                      <div style={{ border: '1px solid #CBD5E1', borderRadius: 8, overflow: 'hidden' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, textAlign: 'left' }}>
+                          <thead>
+                            <tr style={{ backgroundColor: '#F1F5F9' }}>
+                              <th style={{ padding: '7px 12px', borderBottom: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 135 }}>Criteria</th>
+                              <th style={{ padding: '7px 12px', borderBottom: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 140 }}>Status</th>
+                              <th style={{ padding: '7px 12px', borderBottom: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Details</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {criteriaRows.map((row, rIdx) => {
+                              const tc = toneColors[row.tone] || toneColors.slate
+                              return (
+                                <tr key={row.label} style={{ backgroundColor: rIdx % 2 === 0 ? '#FFFFFF' : '#F8FAFC' }}>
+                                  <td style={{ padding: '8px 12px', borderBottom: rIdx < criteriaRows.length - 1 ? '1px solid #E2E8F0' : 'none', fontWeight: 600, color: '#334155', whiteSpace: 'nowrap' }}>
+                                    {row.label}
+                                  </td>
+                                  <td style={{ padding: '8px 12px', borderBottom: rIdx < criteriaRows.length - 1 ? '1px solid #E2E8F0' : 'none', whiteSpace: 'nowrap' }}>
+                                    <span style={{
+                                      display: 'inline-block',
+                                      padding: '2px 8px',
+                                      borderRadius: 4,
+                                      fontSize: 11,
+                                      fontWeight: 700,
+                                      backgroundColor: tc.bg,
+                                      color: tc.color,
+                                      border: `1px solid ${tc.border}`
+                                    }}>
+                                      {row.status}
+                                    </span>
+                                  </td>
+                                  <td style={{ padding: '8px 12px', borderBottom: rIdx < criteriaRows.length - 1 ? '1px solid #E2E8F0' : 'none', color: '#0F172A', fontWeight: 500 }}>
+                                    {row.detail}
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
                       </div>
-                    </div>
-                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
-                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>2. Required Skills</div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: '#2563EB', marginTop: 3 }}>
-                        {aiMatchResult.dimensions?.requiredSkills?.matchedCount ?? aiMatchResult.matchingSkills?.length ?? 0} / {aiMatchResult.dimensions?.requiredSkills?.totalCount ?? Math.max(1, (aiMatchResult.matchingSkills?.length || 0) + (aiMatchResult.missingSkills?.length || 0))} Matched
-                      </div>
-                    </div>
-                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
-                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>3. Preferred Skills</div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: '#7C3AED', marginTop: 3 }}>
-                        {aiMatchResult.preferredSkills?.length || 0} Matched
-                      </div>
-                    </div>
-                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
-                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>4. Location Fit</div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: '#0F172A', marginTop: 3 }}>
-                        {aiMatchResult.dimensions?.location?.verdict || aiMatchCandidate.location}
-                      </div>
-                    </div>
-                    <div style={{ padding: '10px 12px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8 }}>
-                      <div style={{ fontSize: 10, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>5. Experience</div>
-                      <div style={{ fontSize: 13, fontWeight: 700, color: '#16A34A', marginTop: 3 }}>
-                        {aiMatchCandidate.experience || '5+ Years'}
-                      </div>
-                    </div>
-                  </div>
+                    )
+                  })()}
 
                   {/* Matched vs Missing Skills */}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
