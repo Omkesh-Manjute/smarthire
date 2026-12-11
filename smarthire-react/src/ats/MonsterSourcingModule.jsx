@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import JobDescriptionView from '../components/JobDescriptionView'
+import { parseJobDescriptionToAST, formatJobDescriptionText } from '../utils/formatJobDescription'
 
 // Standard corporate SVG line icons adhering strictly to Rule 8 (Zero Unrequested Emojis)
 export const IconMonster = ({ size = 16, color = 'currentColor' }) => (
@@ -1175,45 +1176,52 @@ EDUCATION & CERTIFICATIONS
     setTimeout(() => setCopiedField(null), 2000)
   }
 
-  // ─── 11. Open Dedicated In-App Direct Outreach Email Modal with Full JD ────
+  // ─── 11. Open Dedicated In-App Direct Outreach Email Modal with Formatted JD ──
   const handleOpenEmailModal = (cand) => {
     if (!cand) return
     setOutreachCandidate(cand)
-    const targetTitle = currentJob?.title || cand.title || 'Technical Specialist'
-    const targetClient = currentJob?.client || 'Enterprise Client'
+    const rawTitle = currentJob?.title || cand.title || 'Technical Specialist'
+    const targetTitle = String(rawTitle).trim()
     const fullJdBody = currentJob?.fullDescription || currentJob?.rawDescription || currentJob?.description || ''
+    const ast = parseJobDescriptionToAST(fullJdBody, currentJob || {})
 
-    setOutreachSubject(`Immediate Opportunity: ${targetTitle} — SmartHire`)
+    // Resolve clear work arrangement (Remote / Hybrid / Onsite) for Subject Line
+    const rawModeText = `${currentJob?.workMode || ''} ${ast?.meta?.workMode || ''} ${fullJdBody}`.toLowerCase()
+    let resolvedWorkMode = ast?.meta?.workMode || currentJob?.workMode || 'Onsite'
+    if (/\bremote\b/i.test(currentJob?.workMode || '') || /\b100%\s*remote\b|\bfully\s*remote\b/i.test(rawModeText)) {
+      resolvedWorkMode = 'Remote'
+    } else if (/\bhybrid\b/i.test(rawModeText)) {
+      resolvedWorkMode = 'Hybrid'
+    } else if (/\bonsite\b|\bon-site\b|\bin-office\b|\bin\s*office\b/i.test(rawModeText)) {
+      resolvedWorkMode = 'Onsite'
+    } else if (['contract', 'full-time', 'c2c', 'w2'].includes(String(resolvedWorkMode).toLowerCase())) {
+      resolvedWorkMode = 'Onsite'
+    }
+
+    const resolvedLocation = ast?.meta?.location || currentJob?.location || ''
+    const hasModeInTitle = new RegExp(`\\b${resolvedWorkMode}\\b`, 'i').test(targetTitle)
+    setOutreachSubject(
+      `Immediate Opportunity: ${targetTitle}${hasModeInTitle ? '' : ` (${resolvedWorkMode}${resolvedLocation ? ` - ${resolvedLocation}` : ''})`}`
+    )
+
+    const formattedJdText = formatJobDescriptionText(ast, currentJob || {})
+    const recName = String(currentUser?.name || '').trim() || 'Omkesh Manjute'
 
     const draftedBody = `Hi ${cand.name},
 
 I hope this email finds you well.
 
-I reviewed your background and was very impressed with your experience in ${cand.skills.slice(0, 3).map(safeSkillLabel).join(', ')}. We have an urgent high-priority role with our direct client that matches your technical profile:
+I reviewed your background in ${cand.skills.slice(0, 3).map(safeSkillLabel).join(', ')} and wanted to reach out regarding an immediate ${resolvedWorkMode} opening for ${targetTitle}${resolvedLocation ? ` in ${resolvedLocation}` : ''}.
 
-POSITION HIGHLIGHTS:
-• Requisition: #${currentJob?.id || 'Active'} — ${targetTitle}
-• Client: ${targetClient}
-• Location: ${currentJob?.location || cand.location || 'Columbia, SC'} (${currentJob?.workMode || 'Hybrid / Onsite'})
-• Target Compensation: ${cand.rate || currentJob?.billRate || 'Competitive ($/hr)'} (${cand.contractType || 'C2C / W2'})
-• Submission Deadline: ${currentJob?.deadline || 'Immediate Submission'}
+${formattedJdText}
 
-============================================================
-COMPLETE JOB DESCRIPTION & REQUIREMENTS:
-============================================================
-${fullJdBody ? fullJdBody.trim() : `${targetTitle}\nClient: ${targetClient}\nRequired Skills: ${cand.skills.map(safeSkillLabel).join(', ')}`}
+If you are interested and available, please reply with your updated resume, best contact number, expected rate, and availability for an interview.
 
-============================================================
-
-If you are interested and actively available to explore this opportunity, please reply with your updated resume, best contact number, and your confirmation for submission.
-
-Looking forward to your quick response!
+Looking forward to hearing from you.
 
 Best regards,
-${currentUser?.name || 'Technical Recruiter'}
-SmartHire Recruiting Partner
-Email: ${activeUserEmail}
-Website: https://smarthireus.com`
+${recName}
+${activeUserEmail}`
 
     setOutreachEmailBody(draftedBody)
     setShowEmailModal(true)
@@ -2753,11 +2761,7 @@ Website: https://smarthireus.com`
             </div>
 
             {/* Email Form */}
-            <div style={{ padding: '16px 20px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ padding: '8px 12px', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 6, fontSize: 12, color: '#1E40AF' }}>
-                This outreach message is drafted with SmartHire agency branding and includes the <strong>complete Job Description</strong> of the selected active requirement. You can edit the text before sending or copy it.
-              </div>
-
+            <div style={{ padding: '16px 20px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 12, fontFamily: 'var(--font-sans)' }}>
               {/* Subject */}
               <div>
                 <label style={{ fontSize: 12, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 4 }}>
@@ -2774,6 +2778,7 @@ Website: https://smarthireus.com`
                     border: '1px solid #CBD5E1',
                     fontSize: 13,
                     fontWeight: 600,
+                    fontFamily: 'var(--font-sans)',
                     color: '#0F172A',
                     boxSizing: 'border-box',
                     outline: 'none'
@@ -2784,18 +2789,18 @@ Website: https://smarthireus.com`
               {/* Body */}
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
                 <label style={{ fontSize: 12, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 4 }}>
-                  Email Pitch & Full Job Description:
+                  Email Message &amp; Formatted Job Description:
                 </label>
                 <textarea
                   value={outreachEmailBody}
                   onChange={(e) => setOutreachEmailBody(e.target.value)}
-                  rows={15}
+                  rows={16}
                   style={{
                     width: '100%',
-                    padding: 12,
-                    fontSize: 12.5,
-                    fontFamily: 'monospace',
-                    lineHeight: 1.5,
+                    padding: '12px 14px',
+                    fontSize: 13,
+                    fontFamily: 'var(--font-sans)',
+                    lineHeight: 1.65,
                     borderRadius: 6,
                     border: '1px solid #CBD5E1',
                     color: '#1E293B',
