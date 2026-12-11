@@ -498,6 +498,10 @@ function extractReqTableFields(j = {}) {
   if ((!deadline || /^immediate$/i.test(deadline)) && dlMatch && dlMatch[1]) {
     deadline = dlMatch[1].split(/\b(?:Client|Interview|Description|Work|Note|Start|End)\b/i)[0].trim()
   }
+  deadline = deadline
+    .replace(/\s*(?:at\s+)?\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?(?:\s*(?:CST|CDT|EST|EDT|PST|PDT|MST|MDT|UTC|IST))?\.?$/i, '')
+    .replace(/\.$/, '')
+    .trim()
   if (!deadline) deadline = 'Open'
 
   const modeHint = `${j.workMode || ''} ${j.work_mode || ''} ${j.type || ''} ${desc.slice(0, 700)}`.toLowerCase()
@@ -2265,15 +2269,15 @@ ${plainSignaturePrefix}${finalSignatureText}`
                 </div>
 
                 {/* Excel-Style Structured Requisition Table */}
-                <div style={{ maxHeight: 360, overflowY: 'auto' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, textAlign: 'left' }}>
+                <div style={{ maxHeight: 420, overflowY: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, textAlign: 'left' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#F1F5F9', position: 'sticky', top: 0, zIndex: 2 }}>
-                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 78 }}>Req #</th>
-                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>Role / Position Title</th>
-                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 145 }}>Location</th>
-                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 92, textAlign: 'center' }}>Mode</th>
-                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 110 }}>Deadline</th>
+                        <th style={{ padding: '5px 8px', border: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 68 }}>Req #</th>
+                        <th style={{ padding: '5px 8px', border: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>Role / Position Title</th>
+                        <th style={{ padding: '5px 8px', border: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 125 }}>Location</th>
+                        <th style={{ padding: '5px 8px', border: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 72, textAlign: 'center' }}>Mode</th>
+                        <th style={{ padding: '5px 8px', border: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 88 }}>Deadline</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2285,7 +2289,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                         if (rows.length === 0) {
                           return (
                             <tr>
-                              <td colSpan={5} style={{ padding: '20px 12px', textAlign: 'center', color: '#64748B', border: '1px solid #CBD5E1' }}>
+                              <td colSpan={5} style={{ padding: '16px 10px', textAlign: 'center', color: '#64748B', border: '1px solid #CBD5E1', fontSize: 11 }}>
                                 No active requisitions match your current search or mode filter.
                               </td>
                             </tr>
@@ -2313,24 +2317,24 @@ ${plainSignaturePrefix}${finalSignatureText}`
                               onMouseEnter={(e) => { if (!isSelectedRow) e.currentTarget.style.backgroundColor = '#F1F5F9' }}
                               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = isSelectedRow ? '#EFF6FF' : (idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC') }}
                             >
-                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
+                              <td style={{ padding: '5px 8px', border: '1px solid #CBD5E1', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
                                 #{j.id}
                               </td>
-                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', color: '#0F172A' }}>
-                                <div style={{ fontWeight: isSelectedRow ? 700 : 600, lineHeight: 1.3 }}>{j.title}</div>
+                              <td style={{ padding: '5px 8px', border: '1px solid #CBD5E1', color: '#0F172A' }}>
+                                <div style={{ fontWeight: isSelectedRow ? 700 : 600, lineHeight: 1.25 }}>{j.title}</div>
                                 {j.client && (
-                                  <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 1 }}>{j.client}</div>
+                                  <div style={{ fontSize: 9.5, color: '#64748B', marginTop: 1 }}>{j.client}</div>
                                 )}
                               </td>
-                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', color: '#334155', fontWeight: 500 }}>
+                              <td style={{ padding: '5px 8px', border: '1px solid #CBD5E1', color: '#334155', fontWeight: 500, whiteSpace: 'nowrap' }}>
                                 {meta.location}
                               </td>
-                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                              <td style={{ padding: '5px 8px', border: '1px solid #CBD5E1', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                 <span style={{
                                   display: 'inline-block',
-                                  padding: '2px 7px',
+                                  padding: '1px 6px',
                                   borderRadius: 4,
-                                  fontSize: 10.5,
+                                  fontSize: 10,
                                   fontWeight: 700,
                                   backgroundColor: modeStyle.bg,
                                   color: modeStyle.color,
@@ -2339,7 +2343,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                                   {meta.workMode}
                                 </span>
                               </td>
-                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', color: '#0F172A', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                              <td style={{ padding: '5px 8px', border: '1px solid #CBD5E1', color: '#0F172A', fontWeight: 600, whiteSpace: 'nowrap' }}>
                                 {meta.deadline}
                               </td>
                             </tr>
@@ -4468,17 +4472,17 @@ ${plainSignaturePrefix}${finalSignatureText}`
                           </div>
                         ) : (
                           <div style={{ border: '1px solid #CBD5E1', borderRadius: 8, overflowX: 'auto', marginBottom: comparedRows.length >= 2 ? 16 : 0 }}>
-                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, textAlign: 'left' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, textAlign: 'left' }}>
                               <thead>
                                 <tr style={{ backgroundColor: '#F1F5F9' }}>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'center', width: 58 }}>Compare</th>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 68 }}>Req #</th>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Role Title</th>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 120 }}>Location</th>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 76, textAlign: 'center' }}>Mode</th>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 88 }}>Deadline</th>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 92, textAlign: 'center' }}>Fit</th>
-                                  <th style={{ padding: '6px 8px', borderBottom: '1px solid #CBD5E1', fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 132, textAlign: 'right' }}>Actions</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'center', width: 52 }}>Compare</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 62 }}>Req #</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Role Title</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 105 }}>Location</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 66, textAlign: 'center' }}>Mode</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 78 }}>Deadline</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 86, textAlign: 'center' }}>Fit</th>
+                                  <th style={{ padding: '5px 7px', borderBottom: '1px solid #CBD5E1', fontSize: 9.5, fontWeight: 700, color: '#475569', textTransform: 'uppercase', width: 64, textAlign: 'right' }}>Action</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -4496,80 +4500,60 @@ ${plainSignaturePrefix}${finalSignatureText}`
                                     : m.workMode === 'Hybrid'
                                       ? { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' }
                                       : { bg: '#FFF7ED', color: '#B45309', border: '#FDE68A' }
-                                  const isPushedReq = pushedIds.has(`${aiMatchCandidate.id}::${m.reqId}`)
                                   return (
                                     <tr key={m.reqId} style={{ backgroundColor: isChecked ? '#EFF6FF' : (idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC') }}>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'center' }}>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', textAlign: 'center' }}>
                                         <input
                                           type="checkbox"
                                           checked={isChecked}
                                           onChange={() => toggleCompareReqId(m.reqId)}
-                                          style={{ accentColor: '#2563EB', cursor: 'pointer', width: 14, height: 14 }}
+                                          style={{ accentColor: '#2563EB', cursor: 'pointer', width: 13, height: 13 }}
                                           title="Compare this requisition side-by-side"
                                         />
                                       </td>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
                                         #{m.reqId}
                                       </td>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', color: '#0F172A' }}>
-                                        <div style={{ fontWeight: 600 }}>{m.title}</div>
-                                        <div style={{ fontSize: 10.5, color: '#64748B' }}>{m.titleMatchLabel} · {m.matchingSkills.slice(0, 3).join(', ')}</div>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', color: '#0F172A' }}>
+                                        <div style={{ fontWeight: 600, lineHeight: 1.25 }}>{m.title}</div>
+                                        <div style={{ fontSize: 10, color: '#64748B', marginTop: 1 }}>
+                                          {m.titleMatchLabel}{m.matchingSkills.length > 0 ? ` · ${m.matchingSkills.slice(0, 3).join(', ')}` : ''}
+                                        </div>
                                       </td>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', color: '#334155' }}>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', color: '#334155', whiteSpace: 'nowrap' }}>
                                         {m.location}
                                       </td>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                                        <span style={{ display: 'inline-block', padding: '1px 6px', borderRadius: 4, fontSize: 10.5, fontWeight: 700, backgroundColor: modeColors.bg, color: modeColors.color, border: `1px solid ${modeColors.border}` }}>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                        <span style={{ display: 'inline-block', padding: '1px 6px', borderRadius: 4, fontSize: 10, fontWeight: 700, backgroundColor: modeColors.bg, color: modeColors.color, border: `1px solid ${modeColors.border}` }}>
                                           {m.workMode}
                                         </span>
                                       </td>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', fontWeight: 600, color: '#0F172A', whiteSpace: 'nowrap' }}>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', fontWeight: 600, color: '#0F172A', whiteSpace: 'nowrap' }}>
                                         {m.deadline}
                                       </td>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'center', whiteSpace: 'nowrap' }}>
-                                        <span style={{ display: 'inline-block', padding: '2px 7px', borderRadius: 4, fontSize: 11, fontWeight: 700, backgroundColor: fitColors.bg, color: fitColors.color, border: `1px solid ${fitColors.border}` }}>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                        <span style={{ display: 'inline-block', padding: '1.5px 6px', borderRadius: 4, fontSize: 10, fontWeight: 700, backgroundColor: fitColors.bg, color: fitColors.color, border: `1px solid ${fitColors.border}` }}>
                                           {m.matchScore}% · {m.verdict}
                                         </span>
                                       </td>
-                                      <td style={{ padding: '7px 8px', borderBottom: '1px solid #E2E8F0', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                        <div style={{ display: 'inline-flex', gap: 4 }}>
-                                          <button
-                                            type="button"
-                                            onClick={() => handleRunAiMatch(aiMatchCandidate, m.reqId)}
-                                            style={{
-                                              padding: '3px 7px',
-                                              borderRadius: 4,
-                                              border: '1px solid #BFDBFE',
-                                              backgroundColor: '#EFF6FF',
-                                              color: '#1D4ED8',
-                                              fontSize: 11,
-                                              fontWeight: 600,
-                                              cursor: 'pointer'
-                                            }}
-                                            title="Inspect full breakdown for this Requisition"
-                                          >
-                                            Inspect
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              const jobObj = activeRequisitions.find(j => String(j.id) === String(m.reqId)) || { id: m.reqId, title: m.title, client: m.client }
-                                              handlePushToPipeline(aiMatchCandidate, jobObj)
-                                            }}
-                                            style={{
-                                              padding: '3px 7px',
-                                              borderRadius: 4,
-                                              border: 'none',
-                                              backgroundColor: isPushedReq ? '#16A34A' : '#0F172A',
-                                              color: '#FFFFFF',
-                                              fontSize: 11,
-                                              fontWeight: 600,
-                                              cursor: 'pointer'
-                                            }}
-                                          >
-                                            {isPushedReq ? 'Added' : 'Pipeline'}
-                                          </button>
-                                        </div>
+                                      <td style={{ padding: '5px 7px', borderBottom: '1px solid #E2E8F0', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRunAiMatch(aiMatchCandidate, m.reqId)}
+                                          style={{
+                                            padding: '3px 8px',
+                                            borderRadius: 4,
+                                            border: '1px solid #BFDBFE',
+                                            backgroundColor: '#EFF6FF',
+                                            color: '#1D4ED8',
+                                            fontSize: 10.5,
+                                            fontWeight: 600,
+                                            cursor: 'pointer'
+                                          }}
+                                          title="Inspect full breakdown for this Requisition"
+                                        >
+                                          Inspect
+                                        </button>
                                       </td>
                                     </tr>
                                   )
