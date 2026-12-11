@@ -456,6 +456,34 @@ export function generateBooleanVariants(rawRoleTitle, mustHaveSkills = [], altTi
   ]
 }
 
+function extractReqTableFields(j = {}) {
+  const desc = String(j.rawDescription || j.fullDescription || j.description || '')
+  let deadline = String(j.deadline || '').trim()
+  const dlMatch = desc.match(/\bSubmission\s*deadline\s*:?\s*([^\n\r<;]+)/i) || desc.match(/\bDeadline\s*:?\s*([^\n\r<;]+)/i)
+  if ((!deadline || /^immediate$/i.test(deadline)) && dlMatch && dlMatch[1]) {
+    deadline = dlMatch[1].split(/\b(?:Client|Interview|Description|Work|Note|Start|End)\b/i)[0].trim()
+  }
+  if (!deadline) deadline = 'Open'
+
+  const modeHint = `${j.workMode || ''} ${j.work_mode || ''} ${j.type || ''} ${desc.slice(0, 700)}`.toLowerCase()
+  let workMode = 'Onsite'
+  if (/\bhybrid\b/i.test(modeHint)) {
+    workMode = 'Hybrid'
+  } else if (/\b100%\s*remote\b|\bfully\s*remote\b|\bremote\b/i.test(j.workMode || j.work_mode || '') || (/\bremote\b/i.test(modeHint) && !/\bonsite\b|\bin-office\b/i.test(j.workMode || ''))) {
+    workMode = 'Remote'
+  } else if (/\bonsite\b|\bon-site\b|\bin-office\b|\bin\s*office\b/i.test(modeHint)) {
+    workMode = 'Onsite'
+  }
+
+  let location = String(j.location || '').trim()
+  if (!location || /^tbd|n\/a|unknown$/i.test(location)) {
+    const citySt = desc.match(/\b([A-Z][a-zA-Z\s]{2,18},\s*[A-Z]{2})\b/)
+    location = citySt ? citySt[1].trim() : (workMode === 'Remote' ? 'Remote (US)' : 'United States')
+  }
+
+  return { deadline, workMode, location }
+}
+
 // Default Authentic Candidates (Matching User Monster Screenshots)
 const AUTHENTIC_SEED_CANDIDATES = [
   {
@@ -636,6 +664,27 @@ export default function MonsterSourcingModule({
   const [activeBooleanQuery, setActiveBooleanQuery] = useState('')
   const [copiedQueryFeedback, setCopiedQueryFeedback] = useState(false)
   const [showJdModal, setShowJdModal] = useState(false)
+  const [showReqDropdown, setShowReqDropdown] = useState(false)
+  const [reqModeFilter, setReqModeFilter] = useState('all') // 'all' | 'Remote' | 'Hybrid' | 'Onsite'
+  const reqDropdownRef = useRef(null)
+
+  useEffect(() => {
+    if (!showReqDropdown) return
+    const handleOutsideClick = (e) => {
+      if (reqDropdownRef.current && !reqDropdownRef.current.contains(e.target)) {
+        setShowReqDropdown(false)
+      }
+    }
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setShowReqDropdown(false)
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [showReqDropdown])
 
   // ─── 2. Search Filter Criteria State (Left Accordion) ──────────────────────
   const [filterTitle, setFilterTitle] = useState('')
@@ -1829,7 +1878,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
         flexShrink: 0
       }}>
         {/* Row 1: Filter Toggle + Active Requisition Search/Select + View JD */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div ref={reqDropdownRef} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
             onClick={() => setIsFilterCollapsed(prev => !prev)}
@@ -1862,7 +1911,11 @@ ${plainSignaturePrefix}${finalSignatureText}`
             <input
               type="text"
               value={reqSearchQuery}
-              onChange={(e) => setReqSearchQuery(e.target.value)}
+              onFocus={() => setShowReqDropdown(true)}
+              onChange={(e) => {
+                setReqSearchQuery(e.target.value)
+                setShowReqDropdown(true)
+              }}
               placeholder="Filter Req # / Title"
               style={{
                 width: '100%',
@@ -1899,42 +1952,206 @@ ${plainSignaturePrefix}${finalSignatureText}`
             )}
           </div>
 
-          <div style={{ flex: 1, minWidth: 220 }}>
-            <select
-              value={selectedJobId}
-              onChange={(e) => {
-                const target = activeRequisitions.find(j => String(j.id) === String(e.target.value))
-                if (target) handleSelectRequisition(target)
-              }}
+          <div style={{ flex: 1, minWidth: 260 }}>
+            <button
+              type="button"
+              onClick={() => setShowReqDropdown(prev => !prev)}
               style={{
                 width: '100%',
                 padding: '6px 10px',
                 borderRadius: 6,
-                border: '1px solid #CBD5E1',
+                border: showReqDropdown ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
                 backgroundColor: '#FFFFFF',
                 fontSize: 12.5,
                 fontWeight: 600,
                 color: '#0F172A',
                 cursor: 'pointer',
-                outline: 'none'
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                textAlign: 'left'
               }}
             >
-              <option value="">
-                {filteredActiveRequisitions.length === activeRequisitions.length
-                  ? `Select Active Requisition (${activeRequisitions.length})`
-                  : `${filteredActiveRequisitions.length} Matching Requisitions`}
-              </option>
-              {filteredActiveRequisitions.map(j => (
-                <option key={j.id} value={j.id}>
-                  #{j.id} — {j.title} ({j.client || 'Client'} · {j.location || 'Remote'})
-                </option>
-              ))}
-            </select>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
+                {currentJob ? (() => {
+                  const meta = extractReqTableFields(currentJob)
+                  return (
+                    <>
+                      <span style={{ color: '#1D4ED8', fontWeight: 700 }}>#{currentJob.id}</span>
+                      <span>— {currentJob.title}</span>
+                      <span style={{ color: '#64748B', fontWeight: 500, fontSize: 11.5 }}>
+                        ({meta.location} · {meta.workMode}{meta.deadline && meta.deadline !== 'Open' ? ` · Due ${meta.deadline}` : ''})
+                      </span>
+                    </>
+                  )
+                })() : (
+                  <span>Select Active Requisition ({activeRequisitions.length})</span>
+                )}
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 700, backgroundColor: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', borderRadius: 4, padding: '1px 6px' }}>
+                  {filteredActiveRequisitions.length} Active
+                </span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#64748B" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points={showReqDropdown ? '18 15 12 9 6 15' : '6 9 12 15 18 9'} />
+                </svg>
+              </span>
+            </button>
+
+            {showReqDropdown && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 6px)',
+                  left: 0,
+                  right: 0,
+                  width: '100%',
+                  backgroundColor: '#FFFFFF',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: 8,
+                  boxShadow: '0 20px 45px -10px rgba(15, 23, 42, 0.22)',
+                  zIndex: 90,
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column'
+                }}
+              >
+                {/* Header Toolbar with Work Mode Filter Tabs */}
+                <div style={{
+                  padding: '8px 12px',
+                  backgroundColor: '#F8FAFC',
+                  borderBottom: '1px solid #E2E8F0',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8
+                }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0F172A' }}>
+                    Active Requisitions ({filteredActiveRequisitions.length}) — Select a requirement to auto-build search
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {['all', 'Remote', 'Hybrid', 'Onsite'].map(mode => {
+                      const active = reqModeFilter === mode
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setReqModeFilter(mode)}
+                          style={{
+                            padding: '3px 8px',
+                            borderRadius: 4,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            border: active ? '1px solid #2563EB' : '1px solid #CBD5E1',
+                            backgroundColor: active ? '#EFF6FF' : '#FFFFFF',
+                            color: active ? '#1D4ED8' : '#475569',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {mode === 'all' ? 'All Modes' : mode}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Excel-Style Structured Requisition Table */}
+                <div style={{ maxHeight: 360, overflowY: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ backgroundColor: '#F1F5F9', position: 'sticky', top: 0, zIndex: 2 }}>
+                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 78 }}>Req #</th>
+                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>Role / Position Title</th>
+                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 145 }}>Location</th>
+                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 92, textAlign: 'center' }}>Mode</th>
+                        <th style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontSize: 10.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 110 }}>Deadline</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        const rows = filteredActiveRequisitions.filter(j => {
+                          if (reqModeFilter === 'all') return true
+                          return extractReqTableFields(j).workMode === reqModeFilter
+                        })
+                        if (rows.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={5} style={{ padding: '20px 12px', textAlign: 'center', color: '#64748B', border: '1px solid #CBD5E1' }}>
+                                No active requisitions match your current search or mode filter.
+                              </td>
+                            </tr>
+                          )
+                        }
+                        return rows.map((j, idx) => {
+                          const meta = extractReqTableFields(j)
+                          const isSelectedRow = String(j.id) === String(selectedJobId)
+                          const modeStyle = meta.workMode === 'Remote'
+                            ? { bg: '#ECFDF5', color: '#047857', border: '#A7F3D0' }
+                            : meta.workMode === 'Hybrid'
+                              ? { bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' }
+                              : { bg: '#FFF7ED', color: '#B45309', border: '#FDE68A' }
+                          return (
+                            <tr
+                              key={j.id}
+                              onClick={() => {
+                                handleSelectRequisition(j)
+                                setShowReqDropdown(false)
+                              }}
+                              style={{
+                                backgroundColor: isSelectedRow ? '#EFF6FF' : (idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC'),
+                                cursor: 'pointer'
+                              }}
+                              onMouseEnter={(e) => { if (!isSelectedRow) e.currentTarget.style.backgroundColor = '#F1F5F9' }}
+                              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = isSelectedRow ? '#EFF6FF' : (idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC') }}
+                            >
+                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
+                                #{j.id}
+                              </td>
+                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', color: '#0F172A' }}>
+                                <div style={{ fontWeight: isSelectedRow ? 700 : 600, lineHeight: 1.3 }}>{j.title}</div>
+                                {j.client && (
+                                  <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 1 }}>{j.client}</div>
+                                )}
+                              </td>
+                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', color: '#334155', fontWeight: 500 }}>
+                                {meta.location}
+                              </td>
+                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                                <span style={{
+                                  display: 'inline-block',
+                                  padding: '2px 7px',
+                                  borderRadius: 4,
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  backgroundColor: modeStyle.bg,
+                                  color: modeStyle.color,
+                                  border: `1px solid ${modeStyle.border}`
+                                }}>
+                                  {meta.workMode}
+                                </span>
+                              </td>
+                              <td style={{ padding: '7px 10px', border: '1px solid #CBD5E1', color: '#0F172A', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                                {meta.deadline}
+                              </td>
+                            </tr>
+                          )
+                        })
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
 
           <button
             type="button"
-            onClick={() => setShowJdModal(true)}
+            onClick={() => {
+              setShowReqDropdown(false)
+              setShowJdModal(true)
+            }}
             disabled={!currentJob}
             style={{
               backgroundColor: showJdModal ? '#EFF6FF' : '#FFFFFF',
