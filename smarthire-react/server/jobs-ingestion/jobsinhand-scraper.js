@@ -234,23 +234,67 @@ export function fallbackExtractLocationAndWorkMode(text, rawTitle = '') {
   return { location, workMode };
 }
 
-async function parseJobWithGroq(rawDescription, jobTitle) {
-  if (!GROQ_API_KEY) {
-    const fallback = fallbackExtractLocationAndWorkMode(rawDescription, jobTitle);
-    return {
-      title: jobTitle,
-      client: 'General Client',
-      company: 'JobsInHand',
-      skills: [],
-      preferredSkills: [],
-      budget: 'TBD',
-      experience: 'TBD',
-      location: fallback.location,
-      work_mode: fallback.workMode,
-      type: fallback.workMode,
-      employment_type: 'Contract',
-      description: rawDescription.substring(0, 300),
-    };
+let groqTpdCooldownUntil = 0;
+
+function extractDeterministicFieldsFromHtml(detailHtml = '', rawDescription = '', job = {}) {
+  const getSpan = (idSuffix) => {
+    const m = detailHtml.match(new RegExp(`id=["']ctl00_Contentpage1_${idSuffix}["'][^>]*>([\\s\\S]*?)<\\/span>`, 'i'));
+    return m ? cleanHtml(m[1]).trim() : '';
+  };
+
+  const reqSpan = getSpan('lbl_reqid') || getSpan('lbl_req_id');
+  const reqMatch = reqSpan.match(/\d{5,7}/) ||
+    detailHtml.match(/(?:Requirement|Req|Requisition)\s*(?:ID|#|No\.?)?\s*[:\-]?\s*(\d{5,7})/i) ||
+    (job.link || '').match(/\b(1[56]\d{4}|\d{6})\b/);
+  const reqId = reqMatch ? reqMatch[1] || reqMatch[0] : (job.rowReqId || '');
+
+  const rawLoc = getSpan('lbl_location').replace(/^in\s+/i, '').trim();
+  const fallback = fallbackExtractLocationAndWorkMode(rawDescription, job.title);
+  const location = (rawLoc && rawLoc !== '---') ? rawLoc : fallback.location;
+
+  const rawSkillsStr = getSpan('lbl_skills');
+  const spanSkills = rawSkillsStr
+    ? rawSkillsStr.split(/[,;|]+/).map(s => s.trim()).filter(s => s.length >= 2 && s.length <= 45)
+    : [];
+
+  const clientMatch = rawDescription.match(/Client\s*Info\s*:\s*([^\n\r*]+)/i) || rawDescription.match(/Agency\s*:\s*([^\n\r*]+)/i);
+  const client = clientMatch ? clientMatch[1].split(/Note:|Description:|Start/i)[0].trim() : 'State Client';
+
+  let deadline = '';
+  const dlMatch = rawDescription.match(/Submission\s*deadline\s*:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i) ||
+    rawDescription.match(/Deadline\s*:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i);
+  if (dlMatch) {
+    deadline = `${dlMatch[3]}-${dlMatch[1].padStart(2, '0')}-${dlMatch[2].padStart(2, '0')}`;
+  }
+
+  const jobType = getSpan('lbl_job_type') || 'Contract';
+  const comp = getSpan('lbl_compensation');
+  const budget = (comp && comp !== '---') ? comp : 'DOE';
+
+  return {
+    reqId,
+    title: job.title,
+    client: client || 'State Client',
+    company: 'COOLSOFT LLC',
+    skills: spanSkills.slice(0, 10),
+    preferredSkills: [],
+    budget,
+    experience: 'TBD',
+    location,
+    work_mode: fallback.workMode,
+    workMode: fallback.workMode,
+    type: fallback.workMode,
+    employment_type: jobType === '---' ? 'Contract' : jobType,
+    deadline,
+    description: rawDescription,
+  };
+}
+
+async function parseJobWithGroq(rawDescription, jobTitle, detailHtml = '', job = {}) {
+  const det = extractDeterministicFieldsFromHtml(detailHtml, rawDescription, job);
+
+  if (!GROQ_API_KEY || Date.now() < groqTpdCooldownUntil) {
+    return det;
   }
 
   const userPrompt = `Parse the following Job Description:\nJob Title Hint: ${jobTitle}\n\n${rawDescription}`;
@@ -265,42 +309,60 @@ async function parseJobWithGroq(rawDescription, jobTitle) {
     temperature: 0.1,
   });
 
-  return new Promise((resolve, reject) => {
-    const options = {
-      hostname: 'api.groq.com',
-      port: 443,
-      path: '/openai/v1/chat/completions',
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${GROQ_API_KEY}`,
-        'Content-Length': Buffer.byteLength(body),
-      },
-      timeout: 20000,
-    };
+  try {
+    const parsed = await new Promise((resolve, reject) => {
+      const options = {
+        hostname: 'api.groq.com',
+        port: 443,
+        path: '/openai/v1/chat/completions',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${GROQ_API_KEY}`,
+          'Content-Length': Buffer.byteLength(body),
+        },
+        timeout: 20000,
+      };
 
-    const req = https.request(options, (res) => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => {
-        try {
-          const data = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
-          if (data.error) return reject(new Error(`Groq error: ${data.error.message}`));
-          const content = data.choices?.[0]?.message?.content;
-          if (!content) return reject(new Error('Empty Groq response'));
-          const parsed = JSON.parse(content);
-          resolve(parsed);
-        } catch (err) {
-          reject(new Error(`Failed to parse Groq response: ${err.message}`));
-        }
+      const req = https.request(options, (res) => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const data = JSON.parse(Buffer.concat(chunks).toString('utf-8'));
+            if (data.error) return reject(new Error(`Groq error: ${data.error.message}`));
+            const content = data.choices?.[0]?.message?.content;
+            if (!content) return reject(new Error('Empty Groq response'));
+            resolve(JSON.parse(content));
+          } catch (err) {
+            reject(new Error(`Failed to parse Groq response: ${err.message}`));
+          }
+        });
       });
+
+      req.on('error', reject);
+      req.on('timeout', () => { req.destroy(); reject(new Error('Groq API timed out')); });
+      req.write(body);
+      req.end();
     });
 
-    req.on('error', reject);
-    req.on('timeout', () => { req.destroy(); reject(new Error('Groq API timed out')); });
-    req.write(body);
-    req.end();
-  });
+    return {
+      ...det,
+      ...parsed,
+      reqId: det.reqId,
+      deadline: det.deadline || parsed.deadline || '',
+      skills: (Array.isArray(parsed.skills) && parsed.skills.length > 0) ? parsed.skills : det.skills,
+      location: (parsed.location && parsed.location !== 'Unknown') ? parsed.location : det.location,
+    };
+  } catch (err) {
+    if (/rate limit|tokens per day|429/i.test(err.message || '')) {
+      groqTpdCooldownUntil = Date.now() + 15 * 60 * 1000;
+      console.warn(`[scraper] Groq quota reached; using deterministic HTML extraction for remaining jobs (15m cooldown).`);
+    } else {
+      console.warn(`[scraper] Groq fallback triggered for "${jobTitle}": ${err.message}`);
+    }
+    return det;
+  }
 }
 
 // ─── HTML Parsers ─────────────────────────────────────────────────────────────
@@ -505,7 +567,8 @@ export async function scrapeViaHttp(logger = console.log) {
       }
 
       logger(`[scraper] Parsing "${job.title}" with Groq LLM...`);
-      const parsed = await parseJobWithGroq(rawDescription, job.title);
+      const parsed = await parseJobWithGroq(rawDescription, job.title, detailHtml, job);
+      const finalReqId = parsed.reqId || authenticReqId;
 
       const fallback = fallbackExtractLocationAndWorkMode(rawDescription, job.title);
       const finalLocation = (parsed.location && parsed.location !== 'Unknown') ? parsed.location : fallback.location;
@@ -513,11 +576,11 @@ export async function scrapeViaHttp(logger = console.log) {
       const finalEmpType = parsed.employment_type || (['Contract','Full-time','C2H','C2C','W2'].includes(parsed.type) ? parsed.type : 'Contract');
 
       results.push({
-        id: authenticReqId,
-        reqId: authenticReqId,
+        id: finalReqId,
+        reqId: finalReqId,
         title: parsed.title || job.title,
-        client: parsed.client || 'General Client',
-        company: parsed.company || '',
+        client: parsed.client || 'State Client',
+        company: parsed.company || 'COOLSOFT LLC',
         skills: Array.isArray(parsed.skills) ? parsed.skills : [],
         preferredSkills: Array.isArray(parsed.preferredSkills) ? parsed.preferredSkills : [],
         budget: parsed.budget || 'TBD',
@@ -527,13 +590,14 @@ export async function scrapeViaHttp(logger = console.log) {
         workMode: finalWorkMode,
         type: finalWorkMode,
         employment_type: finalEmpType,
-        description: parsed.description || '',
+        deadline: parsed.deadline || '',
+        description: parsed.description || rawDescription,
         rawDescription,
         applyUrl: job.link,
         postDate: job.createDateStr,
         post_date: todayISODate(),
         source: 'jobsinhand',
-        status: 'Active',
+        status: 'Open',
         skipped: false,
         error: null,
       });

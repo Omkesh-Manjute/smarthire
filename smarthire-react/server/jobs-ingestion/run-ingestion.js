@@ -339,6 +339,7 @@ export async function runIngestion() {
             type: job.type || 'Contract',
             workMode: job.work_mode || job.workMode || job.type || 'Hybrid',
             employment_type: job.employment_type || job.type || 'Contract',
+            deadline: job.deadline || '',
             description: formattedDesc || job.description || job.rawDescription || '',
             rawDescription: job.rawDescription || '',
             applyUrl: job.applyUrl || '',

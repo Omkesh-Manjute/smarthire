@@ -622,30 +622,28 @@ export default function MonsterSourcingModule({
     return activeRequisitions.find(j => String(j.id) === String(selectedJobId)) || null
   }, [selectedJobId, activeRequisitions])
 
-  // ─── 7. Handle Requisition Selection (Auto-Fills Criteria, Boolean, & Full JD)
+  // ─── 7. Handle Requisition Selection (Generates Boolean Variants & Resets Restrictive Locks)
   const handleSelectRequisition = useCallback((job) => {
     if (!job) return
     const jobIdStr = String(job.id || job.jobId || job.reqId || '').replace(/^J-/, '').trim()
     setSelectedJobId(jobIdStr)
 
-    // 1. Auto-fill criteria in Left Search Sidebar with cleaned title
-    const cleanTitles = extractCleanRoleTitles(job.title)
-    setFilterTitle(cleanTitles[0] || job.title || '')
-    setFilterLocation(job.location || 'Columbia, SC')
-    
+    // Keep sidebar filters clear on Req switch so sidebar controls remain clean and user-driven
+    setFilterTitle('')
+    setFilterLocation('')
+    setFilterSkills('')
+    setFilterMustSkills('')
+
     const cleanSkillsList = (Array.isArray(job.skills) ? job.skills : [])
       .map(safeSkillLabel)
       .filter(Boolean)
-    setFilterSkills(cleanSkillsList.slice(0, 4).join(', '))
-    // Leave Must-Have empty by default so Boolean query handles the logic without colliding
-    setFilterMustSkills('')
 
-    // 2. Auto-generate 3 Boolean search queries
+    // Generate 3 Boolean search query variants from requisition
     const variants = generateBooleanVariants(
       job.title,
       cleanSkillsList,
       [],
-      job.location || 'Columbia, SC'
+      job.location || 'Remote'
     )
     setActiveBooleanVariants(variants)
     if (variants.length > 0) {
@@ -653,9 +651,8 @@ export default function MonsterSourcingModule({
       setActiveBooleanQuery(variants[0].query)
     }
 
-    // 3. Live Feedback
-    setToastMessage(`✓ Active Req #${jobIdStr} selected • Boolean query loaded`)
-    setTimeout(() => setToastMessage(null), 3000)
+    setToastMessage(`Active Req #${jobIdStr} selected`)
+    setTimeout(() => setToastMessage(null), 2500)
   }, [])
 
   // Auto-select newest active requisition once requisitions load or if selection was stale
@@ -728,31 +725,34 @@ export default function MonsterSourcingModule({
         // Deduplication
         const exists = list.some(x => String(x.id) === String(c.id) || (email && x.email?.toLowerCase() === email))
         if (!exists) {
-          const rawSrc = String(c.source || c.sourceCategory || c.origin || c.appliedFrom || '').toLowerCase()
+          const rawSrc = `${c.sourceCategory || ''} ${c.source || ''} ${c.origin || ''} ${c.appliedFrom || ''}`.toLowerCase()
           let resolvedSource = 'Job Site Portal'
           let resolvedCategory = 'careers_portal'
 
-          if (rawSrc.includes('mobile') || c.sourceCategory === 'mobile_app') {
-            resolvedSource = 'Mobile App'
-            resolvedCategory = 'mobile_app'
-          } else if (rawSrc.includes('career') || rawSrc.includes('job site') || c.sourceCategory === 'careers_portal') {
-            resolvedSource = 'Job Site Portal'
-            resolvedCategory = 'careers_portal'
-          } else if (rawSrc.includes('spam') || rawSrc.includes('inbox') || rawSrc.includes('email') || c.sourceCategory === 'email_inbox') {
-            resolvedSource = 'Inbound Email'
-            resolvedCategory = 'email_inbox'
-          } else if (rawSrc.includes('manual') || c.sourceCategory === 'manual_entry') {
-            resolvedSource = 'Manual Entry'
-            resolvedCategory = 'manual_entry'
-          } else if (rawSrc.includes('monster')) {
+          if (c.sourceCategory === 'monster_search' || rawSrc.includes('monster')) {
             resolvedSource = 'Monster Sourcing'
             resolvedCategory = 'monster_search'
-          } else if (rawSrc.includes('dice')) {
+          } else if (c.sourceCategory === 'dice_search' || rawSrc.includes('dice')) {
             resolvedSource = 'Dice Sourcing'
             resolvedCategory = 'dice_search'
-          } else if (rawSrc.includes('bench') || rawSrc.includes('vendor')) {
+          } else if (c.sourceCategory === 'extension_sourced' || rawSrc.includes('extension') || rawSrc.includes('direct sourcing')) {
+            resolvedSource = 'Monster Sourcing'
+            resolvedCategory = 'monster_search'
+          } else if (c.sourceCategory === 'vendor_bench' || rawSrc.includes('bench') || rawSrc.includes('vendor') || rawSrc.includes('hotlist')) {
             resolvedSource = 'Vendor Bench'
             resolvedCategory = 'vendor_bench'
+          } else if (c.sourceCategory === 'careers_portal' || rawSrc.includes('career') || rawSrc.includes('job site')) {
+            resolvedSource = 'Job Site Portal'
+            resolvedCategory = 'careers_portal'
+          } else if (c.sourceCategory === 'email_inbox' || c.sourceCategory === 'email_spam' || rawSrc.includes('spam') || rawSrc.includes('inbox') || rawSrc.includes('email') || rawSrc.includes('yahoo')) {
+            resolvedSource = 'Inbound Email'
+            resolvedCategory = 'email_inbox'
+          } else if (c.sourceCategory === 'manual_entry' || rawSrc.includes('manual')) {
+            resolvedSource = 'Manual Entry'
+            resolvedCategory = 'manual_entry'
+          } else if (c.sourceCategory === 'mobile_app' || rawSrc.includes('mobile')) {
+            resolvedSource = 'Mobile App'
+            resolvedCategory = 'mobile_app'
           }
 
           // Bulletproof normalization of skills array to ensure 0% objects
@@ -790,84 +790,29 @@ export default function MonsterSourcingModule({
     return list
   }, [allCandidatesPool])
 
-  // ─── 9. Filtered Candidate List (Boolean Search & Multi-Criteria Engine) ───
-  const filteredCandidates = useMemo(() => {
-    return unifiedPool.map(c => {
-      let matchScore = 70
-      const titleTokens = filterTitle.toLowerCase().split(/[\s,/-]+/).filter(w => w.length >= 3)
-      const skillTokens = filterSkills.toLowerCase().split(/[\s,/-]+/).filter(w => w.length >= 2)
+  // ─── 9. Filtered Candidate List (Boolean Search + Live Sidebar Filters) ───
+  const sidebarFilteredPool = useMemo(() => {
+    return unifiedPool.filter(c => {
+      // 1. Title Filter & Title Match Mode
+      if (filterTitle.trim()) {
+        const titleLower = filterTitle.toLowerCase().trim()
+        const candTitle = (c.title || '').toLowerCase()
+        const candCurrentRole = (c.currentRole || '').toLowerCase()
+        const candSkills = (c.skills || []).map(safeSkillLabel).join(' ').toLowerCase()
 
-      const candTitleLower = (c.title || '').toLowerCase()
-      const candSkillsStr = c.skills.map(safeSkillLabel).join(' ').toLowerCase()
-
-      // Title relevance points
-      titleTokens.forEach(token => {
-        if (candTitleLower.includes(token)) matchScore += 10
-        else if (candSkillsStr.includes(token)) matchScore += 5
-      })
-
-      // Skills relevance points
-      skillTokens.forEach(token => {
-        if (candSkillsStr.includes(token)) matchScore += 8
-        else if (candTitleLower.includes(token)) matchScore += 4
-      })
-
-      // Boost for matching active Boolean query
-      if (activeBooleanQuery.trim() && evaluateBooleanQuery(activeBooleanQuery, c)) {
-        matchScore += 15
-      }
-
-      return {
-        ...c,
-        matchScore: Math.min(99, Math.max(55, matchScore))
-      }
-    }).filter(c => {
-      // 0. Primary Boolean Search Query Filter (User's primary request)
-      if (useBooleanFilter && activeBooleanQuery.trim()) {
-        const matchesBoolean = evaluateBooleanQuery(activeBooleanQuery, c)
-        if (!matchesBoolean) return false
-      } else {
-        // 1. Title Filter & Title Match Mode (Only active when Boolean filter is disabled)
-        if (filterTitle.trim()) {
-          const titleLower = filterTitle.toLowerCase().trim()
-          const candTitle = (c.title || '').toLowerCase()
-          const candCurrentRole = (c.currentRole || '').toLowerCase()
-          const candSkills = c.skills.map(safeSkillLabel).join(' ').toLowerCase()
-
-          if (filterTitleMatchMode === 'exact') {
-            if (!candTitle.includes(titleLower)) return false
-          } else if (filterTitleMatchMode === 'current') {
-            if (!candCurrentRole.includes(titleLower) && !candTitle.includes(titleLower)) return false
-          } else {
-            const tokens = titleLower.split(/[\s,/-]+/).filter(w => w.length >= 3)
-            const matchesWhole = candTitle.includes(titleLower) || candCurrentRole.includes(titleLower) || candSkills.includes(titleLower)
-            const matchesTokens = tokens.length > 0 && tokens.some(t => candTitle.includes(t) || candCurrentRole.includes(t) || candSkills.includes(t))
-            if (!matchesWhole && !matchesTokens) return false
-          }
-        }
-
-        // 3. Must-Have Mandatory Skills (AND)
-        if (filterMustSkills.trim()) {
-          const mustTokens = filterMustSkills.toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean)
-          const candSkillsStr = c.skills.map(safeSkillLabel).join(' ').toLowerCase() + ' ' + (c.resumeText || '').toLowerCase()
-          const hasAllMust = mustTokens.every(t => candSkillsStr.includes(t))
-          if (!hasAllMust) return false
-        }
-
-        // 4. Skills / Keywords Filter (OR / Fuzzy)
-        if (filterSkills.trim()) {
-          const skillQuery = filterSkills.toLowerCase().trim()
-          const candSkills = c.skills.map(safeSkillLabel).join(' ').toLowerCase()
-          const candTitle = (c.title || '').toLowerCase()
-          const tokens = skillQuery.split(/[\s,;]+/).filter(w => w.length >= 2)
-
-          const matchesTokens = tokens.some(t => candSkills.includes(t) || candTitle.includes(t))
-          if (!matchesTokens) return false
+        if (filterTitleMatchMode === 'exact') {
+          if (!candTitle.includes(titleLower)) return false
+        } else if (filterTitleMatchMode === 'current') {
+          if (!candCurrentRole.includes(titleLower) && !candTitle.includes(titleLower)) return false
+        } else {
+          const tokens = titleLower.split(/[\s,/-]+/).filter(w => w.length >= 2)
+          const matchesWhole = candTitle.includes(titleLower) || candCurrentRole.includes(titleLower) || candSkills.includes(titleLower)
+          const matchesTokens = tokens.length > 0 && tokens.every(t => candTitle.includes(t) || candCurrentRole.includes(t) || candSkills.includes(t))
+          if (!matchesWhole && !matchesTokens) return false
         }
       }
 
-      // Universal Refinement Filters (applied in both modes):
-      // 2. Exclude Titles (NOT Title)
+      // 2. Exclude Titles
       if (filterExcludeTitles.trim()) {
         const exTokens = filterExcludeTitles.toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean)
         const candTitle = (c.title || '').toLowerCase()
@@ -875,35 +820,53 @@ export default function MonsterSourcingModule({
         if (exTokens.some(ex => candTitle.includes(ex) || candCurrent.includes(ex))) return false
       }
 
+      // 3. Must-Have Mandatory Skills (AND)
+      if (filterMustSkills.trim()) {
+        const mustTokens = filterMustSkills.toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean)
+        const candText = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.title || '') + ' ' + (c.resumeText || '')).toLowerCase()
+        if (!mustTokens.every(t => candText.includes(t))) return false
+      }
+
+      // 4. Skills / Keywords Filter (OR / Fuzzy across skills, title, resume)
+      if (filterSkills.trim()) {
+        const skillQuery = filterSkills.toLowerCase().trim()
+        const candText = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.title || '') + ' ' + (c.currentRole || '') + ' ' + (c.resumeText || '')).toLowerCase()
+        const tokens = skillQuery.split(/[,;\n]+/).map(t => t.trim()).filter(Boolean)
+        if (tokens.length > 0 && !tokens.some(t => candText.includes(t))) return false
+      }
+
       // 5. Excluded Skills (NOT)
       if (filterExcludeSkills.trim()) {
         const exTokens = filterExcludeSkills.toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean)
-        const candSkillsStr = c.skills.map(safeSkillLabel).join(' ').toLowerCase() + ' ' + (c.resumeText || '').toLowerCase()
+        const candSkillsStr = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.resumeText || '')).toLowerCase()
         if (exTokens.some(t => candSkillsStr.includes(t))) return false
       }
 
-      // 6. Experience Range Filter
+      // 6. Experience Range Filter (safe first-number extraction: "5-7 years" -> 5)
       if (filterExpRange !== 'all') {
-        const expNum = parseInt(String(c.experience || '').replace(/\D+/g, ''), 10) || 5
+        const expMatch = String(c.experience || '').match(/\d+/)
+        const expNum = expMatch ? parseInt(expMatch[0], 10) : 5
         if (filterExpRange === '1-3' && (expNum < 1 || expNum > 3)) return false
         if (filterExpRange === '4-7' && (expNum < 4 || expNum > 7)) return false
         if (filterExpRange === '8-10' && (expNum < 8 || expNum > 10)) return false
         if (filterExpRange === '11+' && expNum < 11) return false
       }
 
-      // 7. Location & Distance Filter
-      if (filterLocation.trim() && !/any|remote/i.test(filterLocation)) {
+      // 7. Location Filter
+      if (filterLocation.trim()) {
         const locQuery = filterLocation.toLowerCase().trim()
         const candLoc = (c.location || '').toLowerCase()
-        const city = locQuery.split(',')[0].trim()
-        const state = locQuery.includes(',') ? locQuery.split(',')[1].trim() : ''
-
-        const matches = candLoc.includes(locQuery) || 
-          candLoc.includes(city) || 
-          (state && candLoc.includes(state)) ||
-          candLoc.includes('remote') ||
-          candLoc.includes('united states')
-        if (!matches) return false
+        if (/remote/i.test(locQuery)) {
+          if (!candLoc.includes('remote') && !c.relocation) return false
+        } else if (!/^any$/i.test(locQuery)) {
+          const city = locQuery.split(',')[0].trim()
+          const state = locQuery.includes(',') ? locQuery.split(',')[1].trim() : ''
+          const matches = candLoc.includes(locQuery) ||
+            (city && candLoc.includes(city)) ||
+            (state && candLoc.includes(state)) ||
+            candLoc.includes('remote')
+          if (!matches) return false
+        }
       }
 
       // 8. Willing to Relocate
@@ -913,19 +876,31 @@ export default function MonsterSourcingModule({
 
       // 9. Source / Channel Filter
       if (filterSource !== 'all') {
-        if (filterSource === 'careers_portal' && c.sourceCategory !== 'careers_portal' && !c.source.includes('Job Site')) return false
-        if (filterSource === 'mobile_app' && c.sourceCategory !== 'mobile_app' && !c.source.includes('Mobile')) return false
-        if (filterSource === 'email_inbox' && c.sourceCategory !== 'email_inbox' && !c.source.includes('Email')) return false
-        if (filterSource === 'manual_entry' && c.sourceCategory !== 'manual_entry' && !c.source.includes('Manual')) return false
-        if (filterSource === 'monster_search' && c.sourceCategory !== 'monster_search' && !c.source.includes('Monster') && !c.source.includes('Dice')) return false
-        if (filterSource === 'vendor_bench' && c.sourceCategory !== 'vendor_bench' && !c.source.includes('Bench')) return false
+        const srcLower = String(c.source || '').toLowerCase()
+        const cat = String(c.sourceCategory || '').toLowerCase()
+        if (filterSource === 'careers_portal' && cat !== 'careers_portal' && !srcLower.includes('job site') && !srcLower.includes('career')) return false
+        if (filterSource === 'mobile_app' && cat !== 'mobile_app' && !srcLower.includes('mobile')) return false
+        if (filterSource === 'email_inbox' && cat !== 'email_inbox' && cat !== 'email_spam' && !srcLower.includes('email') && !srcLower.includes('inbox') && !srcLower.includes('spam')) return false
+        if (filterSource === 'manual_entry' && cat !== 'manual_entry' && !srcLower.includes('manual')) return false
+        if (filterSource === 'monster_search' && cat !== 'monster_search' && cat !== 'dice_search' && cat !== 'extension_sourced' && !srcLower.includes('monster') && !srcLower.includes('dice') && !srcLower.includes('extension')) return false
+        if (filterSource === 'vendor_bench' && cat !== 'vendor_bench' && !srcLower.includes('bench') && !srcLower.includes('vendor') && !srcLower.includes('hotlist')) return false
       }
 
-      // 10. Visa Filter
+      // 10. Visa Filter (normalized matching across H1B/OPT/USC/GC/EAD)
       if (filterVisa !== 'all') {
-        const visaLower = filterVisa.toLowerCase()
+        const vTarget = filterVisa.toLowerCase()
         const candVisa = (c.visaStatus || '').toLowerCase()
-        if (!candVisa.includes(visaLower)) return false
+        if (vTarget === 'h-1b') {
+          if (!candVisa.includes('h-1b') && !candVisa.includes('h1b')) return false
+        } else if (vTarget === 'opt/cpt') {
+          if (!candVisa.includes('opt') && !candVisa.includes('cpt')) return false
+        } else if (vTarget === 'us citizen') {
+          if (!candVisa.includes('citizen') && !candVisa.includes('usc')) return false
+        } else if (vTarget === 'green card') {
+          if (!candVisa.includes('green') && !candVisa.includes('gc') && !candVisa.includes('permanent')) return false
+        } else if (!candVisa.includes(vTarget)) {
+          return false
+        }
       }
 
       // 11. Max Desired Rate ($/hr)
@@ -937,17 +912,15 @@ export default function MonsterSourcingModule({
         }
       }
 
-      // Tabs: Matches vs Favorites vs Skipped
+      // 12. Tabs: Matches vs Favorites vs Skipped
       if (activeTab === 'favorites' && !favoriteIds.has(c.id)) return false
       if (activeTab === 'skipped' && !skippedIds.has(c.id)) return false
       if (activeTab === 'matches' && skippedIds.has(c.id)) return false
 
       return true
-    }).sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
+    })
   }, [
     unifiedPool,
-    useBooleanFilter,
-    activeBooleanQuery,
     filterTitle,
     filterTitleMatchMode,
     filterExcludeTitles,
@@ -965,21 +938,58 @@ export default function MonsterSourcingModule({
     skippedIds
   ])
 
-  // Smart Match Fallback: If strict query yields 0 exact matches, surface top matching candidates for this requisition
+  const filteredCandidates = useMemo(() => {
+    return sidebarFilteredPool.map(c => {
+      let matchScore = 70
+      const titleTokens = filterTitle.toLowerCase().split(/[\s,/-]+/).filter(w => w.length >= 2)
+      const skillTokens = filterSkills.toLowerCase().split(/[\s,/-]+/).filter(w => w.length >= 2)
+
+      const candTitleLower = (c.title || '').toLowerCase()
+      const candSkillsStr = (c.skills || []).map(safeSkillLabel).join(' ').toLowerCase()
+
+      titleTokens.forEach(token => {
+        if (candTitleLower.includes(token)) matchScore += 10
+        else if (candSkillsStr.includes(token)) matchScore += 5
+      })
+
+      skillTokens.forEach(token => {
+        if (candSkillsStr.includes(token)) matchScore += 8
+        else if (candTitleLower.includes(token)) matchScore += 4
+      })
+
+      if (activeBooleanQuery.trim() && evaluateBooleanQuery(activeBooleanQuery, c)) {
+        matchScore += 15
+      }
+
+      return {
+        ...c,
+        matchScore: Math.min(99, Math.max(55, matchScore))
+      }
+    }).filter(c => {
+      if (useBooleanFilter && activeBooleanQuery.trim()) {
+        return evaluateBooleanQuery(activeBooleanQuery, c)
+      }
+      return true
+    }).sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
+  }, [sidebarFilteredPool, useBooleanFilter, activeBooleanQuery, filterTitle, filterSkills])
+
+  // Smart Match Fallback: Only relaxes Boolean query WITHIN sidebarFilteredPool (never bypasses Source/Visa/Exp/Title/Tab!)
   const displayCandidates = useMemo(() => {
     if (filteredCandidates.length > 0) return filteredCandidates
-    if (!currentJob) return []
+    if (activeTab !== 'matches' || !useBooleanFilter || !activeBooleanQuery.trim() || sidebarFilteredPool.length === 0) {
+      return []
+    }
 
-    const cleanSkillsList = (Array.isArray(currentJob.skills) ? currentJob.skills : [])
+    const cleanSkillsList = (Array.isArray(currentJob?.skills) ? currentJob.skills : [])
       .map(safeSkillLabel)
       .filter(Boolean)
       .map(s => s.toLowerCase())
 
-    const roleTerms = extractCleanRoleTitles(currentJob.title)
-      .flatMap(t => t.toLowerCase().split(/\s+/))
-      .filter(w => w.length >= 3 && !/^\d+$/.test(w))
+    const roleTerms = currentJob?.title
+      ? extractCleanRoleTitles(currentJob.title).flatMap(t => t.toLowerCase().split(/\s+/)).filter(w => w.length >= 3 && !/^\d+$/.test(w))
+      : []
 
-    const fallbackList = unifiedPool.map(c => {
+    return sidebarFilteredPool.map(c => {
       let score = 65
       const candSkills = (c.skills || []).map(safeSkillLabel).join(' ').toLowerCase()
       const candTitle = (c.title || '').toLowerCase()
@@ -998,12 +1008,8 @@ export default function MonsterSourcingModule({
         matchScore: Math.min(95, score),
         isRelaxedFit: true
       }
-    })
-    .filter(c => c.matchScore >= 65)
-    .sort((a, b) => b.matchScore - a.matchScore)
-
-    return fallbackList
-  }, [filteredCandidates, currentJob, unifiedPool])
+    }).sort((a, b) => b.matchScore - a.matchScore)
+  }, [filteredCandidates, sidebarFilteredPool, activeTab, useBooleanFilter, activeBooleanQuery, currentJob])
 
   // Active Selected Candidate
   const selectedCandidate = useMemo(() => {
@@ -1025,7 +1031,24 @@ export default function MonsterSourcingModule({
   const [visibleCount, setVisibleCount] = useState(30)
   useEffect(() => {
     setVisibleCount(30)
-  }, [selectedJobId, activeBooleanQuery, useBooleanFilter, filterTitle, filterSkills])
+  }, [
+    selectedJobId,
+    activeBooleanQuery,
+    useBooleanFilter,
+    filterTitle,
+    filterTitleMatchMode,
+    filterSkills,
+    filterMustSkills,
+    filterExcludeTitles,
+    filterExcludeSkills,
+    filterExpRange,
+    filterLocation,
+    filterRelocation,
+    filterSource,
+    filterVisa,
+    filterMaxRate,
+    activeTab
+  ])
 
   // ─── 10. Lazy / On-Demand Resume Fetcher ───────────────────────────────────
   const loadResumeOnDemand = useCallback(async (candidate) => {
@@ -1127,7 +1150,7 @@ EDUCATION & CERTIFICATIONS
     setIsSearchingLive(true)
     setTimeout(() => {
       setIsSearchingLive(false)
-      setToastMessage(`✓ Search filters applied — Found ${filteredCandidates.length} matches`)
+      setToastMessage(`Search filters applied (${displayCandidates.length} candidates)`)
       setTimeout(() => setToastMessage(null), 2500)
     }, 200)
   }
