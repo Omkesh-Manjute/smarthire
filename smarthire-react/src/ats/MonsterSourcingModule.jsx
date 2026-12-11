@@ -97,6 +97,125 @@ export const safeSkillLabel = (skill) => {
   return String(skill).trim()
 }
 
+// US States (50 States + DC) & Major US Metro Cities for Instant Location Autocomplete + Search Expansion
+const US_STATES_CATALOG = [
+  { abbr: 'AL', name: 'Alabama', cities: ['Birmingham, AL', 'Huntsville, AL', 'Montgomery, AL'] },
+  { abbr: 'AK', name: 'Alaska', cities: ['Anchorage, AK'] },
+  { abbr: 'AZ', name: 'Arizona', cities: ['Phoenix, AZ', 'Scottsdale, AZ', 'Tempe, AZ', 'Tucson, AZ', 'Chandler, AZ'] },
+  { abbr: 'AR', name: 'Arkansas', cities: ['Little Rock, AR', 'Bentonville, AR'] },
+  { abbr: 'CA', name: 'California', cities: ['San Francisco, CA', 'San Jose, CA', 'Los Angeles, CA', 'San Diego, CA', 'Sacramento, CA', 'Sunnyvale, CA', 'Irvine, CA', 'Fremont, CA'] },
+  { abbr: 'CO', name: 'Colorado', cities: ['Denver, CO', 'Boulder, CO', 'Colorado Springs, CO', 'Aurora, CO'] },
+  { abbr: 'CT', name: 'Connecticut', cities: ['Hartford, CT', 'Stamford, CT', 'New Haven, CT'] },
+  { abbr: 'DE', name: 'Delaware', cities: ['Wilmington, DE', 'Dover, DE', 'Newark, DE'] },
+  { abbr: 'DC', name: 'District of Columbia', cities: ['Washington, DC'] },
+  { abbr: 'FL', name: 'Florida', cities: ['Miami, FL', 'Tampa, FL', 'Orlando, FL', 'Jacksonville, FL', 'Tallahassee, FL', 'Fort Lauderdale, FL'] },
+  { abbr: 'GA', name: 'Georgia', cities: ['Atlanta, GA', 'Alpharetta, GA', 'Duluth, GA', 'Marietta, GA', 'Savannah, GA'] },
+  { abbr: 'HI', name: 'Hawaii', cities: ['Honolulu, HI'] },
+  { abbr: 'ID', name: 'Idaho', cities: ['Boise, ID'] },
+  { abbr: 'IL', name: 'Illinois', cities: ['Chicago, IL', 'Naperville, IL', 'Schaumburg, IL', 'Springfield, IL'] },
+  { abbr: 'IN', name: 'Indiana', cities: ['Indianapolis, IN', 'Fort Wayne, IN', 'Carmel, IN'] },
+  { abbr: 'IA', name: 'Iowa', cities: ['Des Moines, IA', 'Cedar Rapids, IA'] },
+  { abbr: 'KS', name: 'Kansas', cities: ['Overland Park, KS', 'Wichita, KS', 'Topeka, KS'] },
+  { abbr: 'KY', name: 'Kentucky', cities: ['Louisville, KY', 'Lexington, KY', 'Frankfort, KY'] },
+  { abbr: 'LA', name: 'Louisiana', cities: ['New Orleans, LA', 'Baton Rouge, LA'] },
+  { abbr: 'ME', name: 'Maine', cities: ['Portland, ME', 'Augusta, ME'] },
+  { abbr: 'MD', name: 'Maryland', cities: ['Baltimore, MD', 'Bethesda, MD', 'Columbia, MD', 'Rockville, MD', 'Annapolis, MD'] },
+  { abbr: 'MA', name: 'Massachusetts', cities: ['Boston, MA', 'Cambridge, MA', 'Waltham, MA', 'Worcester, MA'] },
+  { abbr: 'MI', name: 'Michigan', cities: ['Detroit, MI', 'Dearborn, MI', 'Ann Arbor, MI', 'Lansing, MI', 'Troy, MI'] },
+  { abbr: 'MN', name: 'Minnesota', cities: ['Minneapolis, MN', 'Saint Paul, MN', 'Bloomington, MN'] },
+  { abbr: 'MS', name: 'Mississippi', cities: ['Jackson, MS'] },
+  { abbr: 'MO', name: 'Missouri', cities: ['St. Louis, MO', 'Kansas City, MO', 'Jefferson City, MO'] },
+  { abbr: 'MT', name: 'Montana', cities: ['Helena, MT', 'Billings, MT'] },
+  { abbr: 'NE', name: 'Nebraska', cities: ['Omaha, NE', 'Lincoln, NE'] },
+  { abbr: 'NV', name: 'Nevada', cities: ['Las Vegas, NV', 'Reno, NV', 'Carson City, NV'] },
+  { abbr: 'NH', name: 'New Hampshire', cities: ['Manchester, NH', 'Concord, NH'] },
+  { abbr: 'NJ', name: 'New Jersey', cities: ['Jersey City, NJ', 'Newark, NJ', 'Edison, NJ', 'Iselin, NJ', 'Trenton, NJ', 'Princeton, NJ'] },
+  { abbr: 'NM', name: 'New Mexico', cities: ['Albuquerque, NM', 'Santa Fe, NM'] },
+  { abbr: 'NY', name: 'New York', cities: ['New York, NY', 'Albany, NY', 'Buffalo, NY', 'Rochester, NY', 'Brooklyn, NY'] },
+  { abbr: 'NC', name: 'North Carolina', cities: ['Raleigh, NC', 'Charlotte, NC', 'Durham, NC', 'Cary, NC', 'Greensboro, NC', 'Winston-Salem, NC', 'Morrisville, NC', 'Chapel Hill, NC'] },
+  { abbr: 'ND', name: 'North Dakota', cities: ['Fargo, ND', 'Bismarck, ND'] },
+  { abbr: 'OH', name: 'Ohio', cities: ['Columbus, OH', 'Cincinnati, OH', 'Cleveland, OH', 'Dublin, OH'] },
+  { abbr: 'OK', name: 'Oklahoma', cities: ['Oklahoma City, OK', 'Tulsa, OK'] },
+  { abbr: 'OR', name: 'Oregon', cities: ['Portland, OR', 'Salem, OR', 'Hillsboro, OR'] },
+  { abbr: 'PA', name: 'Pennsylvania', cities: ['Philadelphia, PA', 'Pittsburgh, PA', 'Harrisburg, PA', 'Malvern, PA'] },
+  { abbr: 'RI', name: 'Rhode Island', cities: ['Providence, RI'] },
+  { abbr: 'SC', name: 'South Carolina', cities: ['Columbia, SC', 'Charleston, SC', 'Greenville, SC', 'Cayce, SC'] },
+  { abbr: 'SD', name: 'South Dakota', cities: ['Sioux Falls, SD', 'Pierre, SD'] },
+  { abbr: 'TN', name: 'Tennessee', cities: ['Nashville, TN', 'Memphis, TN', 'Knoxville, TN', 'Chattanooga, TN'] },
+  { abbr: 'TX', name: 'Texas', cities: ['Dallas, TX', 'Austin, TX', 'Houston, TX', 'Irving, TX', 'Plano, TX', 'San Antonio, TX', 'Frisco, TX'] },
+  { abbr: 'UT', name: 'Utah', cities: ['Salt Lake City, UT', 'Lehi, UT', 'Provo, UT'] },
+  { abbr: 'VT', name: 'Vermont', cities: ['Burlington, VT', 'Montpelier, VT'] },
+  { abbr: 'VA', name: 'Virginia', cities: ['Richmond, VA', 'Reston, VA', 'Herndon, VA', 'Arlington, VA', 'McLean, VA', 'Ashburn, VA', 'Virginia Beach, VA'] },
+  { abbr: 'WA', name: 'Washington', cities: ['Seattle, WA', 'Bellevue, WA', 'Redmond, WA', 'Olympia, WA'] },
+  { abbr: 'WV', name: 'West Virginia', cities: ['Charleston, WV'] },
+  { abbr: 'WI', name: 'Wisconsin', cities: ['Madison, WI', 'Milwaukee, WI', 'Green Bay, WI'] },
+  { abbr: 'WY', name: 'Wyoming', cities: ['Cheyenne, WY'] }
+]
+
+const US_ABBR_TO_STATE = Object.fromEntries(US_STATES_CATALOG.map(s => [s.abbr.toLowerCase(), s.name.toLowerCase()]))
+const US_STATE_TO_ABBR = Object.fromEntries(US_STATES_CATALOG.map(s => [s.name.toLowerCase(), s.abbr.toLowerCase()]))
+
+const US_LOCATION_SUGGESTIONS = [
+  { label: 'Remote (US)', value: 'Remote', kind: 'Work Mode' },
+  ...US_STATES_CATALOG.flatMap(st => [
+    { label: `${st.name} (${st.abbr})`, value: `${st.name} (${st.abbr})`, abbr: st.abbr, stateName: st.name, kind: 'State' },
+    ...st.cities.map(city => ({ label: city, value: city, abbr: st.abbr, stateName: st.name, kind: 'City' }))
+  ])
+]
+
+function escapeRegexClient(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function matchesLocationFilter(cand, rawQuery, cachedResumeText) {
+  const q = String(rawQuery || '').toLowerCase().trim()
+  if (!q || q === 'any') return true
+
+  const haystack = [
+    cand.location,
+    cand.currentRole,
+    cand.company,
+    cand.summary,
+    cand.resumeSnippet,
+    cand.resumeText,
+    cachedResumeText
+  ].filter(Boolean).join(' ')
+
+  if (/\bremote\b/i.test(q)) {
+    return /\bremote\b/i.test(haystack) || Boolean(cand.relocation)
+  }
+
+  const normalizedQ = q.replace(/\(([a-z]{2})\)/gi, ', $1').replace(/\s+/g, ' ').trim()
+  const parts = normalizedQ.split(',').map(p => p.trim()).filter(Boolean)
+
+  const testWord = (word) => new RegExp(`\\b${escapeRegexClient(word)}\\b`, 'i').test(haystack)
+  const testAbbr = (abbr) => new RegExp(`(?:^|[\\s,(/\\-])${escapeRegexClient(abbr)}(?:$|[\\s,)/.\\-\\d])`, 'i').test(haystack)
+
+  if (parts.length >= 2) {
+    const cityPart = parts[0]
+    const statePart = parts[1]
+    const stateAbbr = US_STATE_TO_ABBR[statePart] || (US_ABBR_TO_STATE[statePart] ? statePart : '')
+    const stateName = US_ABBR_TO_STATE[statePart] || (US_STATE_TO_ABBR[statePart] ? statePart : '')
+    const cityOk = testWord(cityPart)
+    const stateOk = (stateAbbr && testAbbr(stateAbbr)) || (stateName && testWord(stateName)) || testWord(statePart)
+    // Match strict "City + State" when both typed, or exact "North Carolina (NC)" / "North Carolina" when user clicked state suggestion
+    if (cityPart === stateName || US_STATE_TO_ABBR[cityPart] === stateAbbr) {
+      return stateOk
+    }
+    return cityOk && stateOk
+  }
+
+  const single = parts[0] || ''
+  if (!single) return true
+  if (US_ABBR_TO_STATE[single]) {
+    return testAbbr(single) || testWord(US_ABBR_TO_STATE[single])
+  }
+  if (US_STATE_TO_ABBR[single]) {
+    return testWord(single) || testAbbr(US_STATE_TO_ABBR[single])
+  }
+  return single.length >= 2 && testWord(single)
+}
+
 // Check if a requisition is genuinely Open and Active (Filters out closed, cancelled, filled, expired, banked, on-hold jobs)
 export function isJobActive(job) {
   if (!job) return false
@@ -141,6 +260,8 @@ export function evaluateBooleanQuery(query, cand) {
     candSkillsStr,
     cand.location,
     cand.experience,
+    cand.summary,
+    cand.resumeSnippet,
     cand.resumeText,
     cand.company
   ].filter(Boolean).join(' ').toLowerCase()
@@ -513,7 +634,10 @@ export default function MonsterSourcingModule({
 
   // ─── 4. On-Demand / Lazy Resume Loading State ─────────────────────────────
   const [resumeCache, setResumeCache] = useState({})
+  const [resumeMetaCache, setResumeMetaCache] = useState({})
   const [isLoadingResume, setIsLoadingResume] = useState(false)
+  const [showLocationSuggestions, setShowLocationSuggestions] = useState(false)
+  const [serverResumeMatchIds, setServerResumeMatchIds] = useState(null)
 
   // ─── 5. In-App Outreach Email Modal State ──────────────────────────────────
   const [showEmailModal, setShowEmailModal] = useState(false)
@@ -802,6 +926,11 @@ export default function MonsterSourcingModule({
             skills: cleanSkills.length > 0 ? cleanSkills : ['Enterprise Architecture', 'Systems Design'],
             currentRole: `${c.role || c.jobTitle || 'Technical Specialist'}, ${c.client || 'Enterprise'}`,
             previousRole: 'Senior Contributor',
+            summary: c.summary || '',
+            relocation: c.relocation ?? c.openToRelocation ?? false,
+            resumeSnippet: c.resumeSnippet || '',
+            resumeFileUrl: c.resumeFileUrl || c.resume_file || c.file?.local_path || c.documents?.resume?.storageUrl || '',
+            attachmentName: c.attachmentName || c.resumeFileName || c.file?.original_name || c.documents?.resume?.fileName || '',
             resumeText: c.resumeText || null
           })
         }
@@ -813,9 +942,71 @@ export default function MonsterSourcingModule({
     return list
   }, [allCandidatesPool])
 
+  // Server-backed full-text resume search for Location & Skills filters
+  useEffect(() => {
+    const loc = filterLocation.trim()
+    const sk = filterSkills.trim()
+    const msk = filterMustSkills.trim()
+    if (loc.length < 2 && sk.length < 2 && msk.length < 2) {
+      setServerResumeMatchIds(null)
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams()
+        if (loc) params.set('location', loc)
+        if (sk) params.set('skills', sk)
+        if (msk) params.set('mustSkills', msk)
+        const res = await fetch(`/api/recruiter/search-resumes?${params.toString()}`)
+        if (!res.ok) return
+        const data = await res.json()
+        if (!cancelled && data && data.success && Array.isArray(data.matchingIds)) {
+          setServerResumeMatchIds(new Set(data.matchingIds.map(String)))
+        }
+      } catch (_) {}
+    }, 220)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [filterLocation, filterSkills, filterMustSkills])
+
+  // Instant US City & State Autocomplete Suggestions
+  const locationSuggestions = useMemo(() => {
+    const q = filterLocation.toLowerCase().trim()
+    if (!q) {
+      return US_LOCATION_SUGGESTIONS.filter(item =>
+        item.kind === 'Work Mode' ||
+        ['Raleigh, NC', 'Charlotte, NC', 'Atlanta, GA', 'Dallas, TX', 'Austin, TX', 'Richmond, VA', 'Columbia, SC', 'Madison, WI', 'New York, NY'].includes(item.label)
+      )
+    }
+    const cleanQ = q.replace(/[()]/g, '').trim()
+    const exactStateMatches = []
+    const prefixMatches = []
+    const partialMatches = []
+
+    for (const item of US_LOCATION_SUGGESTIONS) {
+      const labelL = item.label.toLowerCase()
+      const abbrL = (item.abbr || '').toLowerCase()
+      const stateL = (item.stateName || '').toLowerCase()
+
+      if (abbrL === cleanQ || stateL === cleanQ) {
+        exactStateMatches.push(item)
+      } else if (labelL.startsWith(cleanQ) || stateL.startsWith(cleanQ)) {
+        prefixMatches.push(item)
+      } else if (labelL.includes(cleanQ) || abbrL.startsWith(cleanQ)) {
+        partialMatches.push(item)
+      }
+    }
+    return [...exactStateMatches, ...prefixMatches, ...partialMatches].slice(0, 12)
+  }, [filterLocation])
+
   // ─── 9. Filtered Candidate List (Boolean Search + Live Sidebar Filters) ───
   const sidebarFilteredPool = useMemo(() => {
     return unifiedPool.filter(c => {
+      const cachedOrSnippetResume = resumeCache[c.id] || c.resumeText || c.resumeSnippet || c.summary || ''
+
       // 1. Title Filter & Title Match Mode
       if (filterTitle.trim()) {
         const titleLower = filterTitle.toLowerCase().trim()
@@ -843,25 +1034,29 @@ export default function MonsterSourcingModule({
         if (exTokens.some(ex => candTitle.includes(ex) || candCurrent.includes(ex))) return false
       }
 
-      // 3. Must-Have Mandatory Skills (AND)
+      // 3. Must-Have Mandatory Skills (AND — searches skills, title, snippet, full resume + server index)
       if (filterMustSkills.trim()) {
         const mustTokens = filterMustSkills.toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean)
-        const candText = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.title || '') + ' ' + (c.resumeText || '')).toLowerCase()
-        if (!mustTokens.every(t => candText.includes(t))) return false
+        const candText = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.title || '') + ' ' + cachedOrSnippetResume).toLowerCase()
+        const clientMatchesMust = mustTokens.every(t => candText.includes(t))
+        const serverMatchesMust = serverResumeMatchIds && serverResumeMatchIds.has(String(c.id))
+        if (!clientMatchesMust && !serverMatchesMust) return false
       }
 
-      // 4. Skills / Keywords Filter (OR / Fuzzy across skills, title, resume)
+      // 4. Skills / Keywords Filter (OR / Fuzzy across skills, title, full resume + server index)
       if (filterSkills.trim()) {
         const skillQuery = filterSkills.toLowerCase().trim()
-        const candText = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.title || '') + ' ' + (c.currentRole || '') + ' ' + (c.resumeText || '')).toLowerCase()
+        const candText = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.title || '') + ' ' + (c.currentRole || '') + ' ' + cachedOrSnippetResume).toLowerCase()
         const tokens = skillQuery.split(/[,;\n]+/).map(t => t.trim()).filter(Boolean)
-        if (tokens.length > 0 && !tokens.some(t => candText.includes(t))) return false
+        const clientMatchesSkill = tokens.length === 0 || tokens.some(t => candText.includes(t))
+        const serverMatchesSkill = serverResumeMatchIds && serverResumeMatchIds.has(String(c.id))
+        if (!clientMatchesSkill && !serverMatchesSkill) return false
       }
 
       // 5. Excluded Skills (NOT)
       if (filterExcludeSkills.trim()) {
         const exTokens = filterExcludeSkills.toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean)
-        const candSkillsStr = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + (c.resumeText || '')).toLowerCase()
+        const candSkillsStr = ((c.skills || []).map(safeSkillLabel).join(' ') + ' ' + cachedOrSnippetResume).toLowerCase()
         if (exTokens.some(t => candSkillsStr.includes(t))) return false
       }
 
@@ -875,21 +1070,11 @@ export default function MonsterSourcingModule({
         if (filterExpRange === '11+' && expNum < 11) return false
       }
 
-      // 7. Location Filter
+      // 7. Location Filter (City/State/Abbr expansion across profile + full resumes)
       if (filterLocation.trim()) {
-        const locQuery = filterLocation.toLowerCase().trim()
-        const candLoc = (c.location || '').toLowerCase()
-        if (/remote/i.test(locQuery)) {
-          if (!candLoc.includes('remote') && !c.relocation) return false
-        } else if (!/^any$/i.test(locQuery)) {
-          const city = locQuery.split(',')[0].trim()
-          const state = locQuery.includes(',') ? locQuery.split(',')[1].trim() : ''
-          const matches = candLoc.includes(locQuery) ||
-            (city && candLoc.includes(city)) ||
-            (state && candLoc.includes(state)) ||
-            candLoc.includes('remote')
-          if (!matches) return false
-        }
+        const clientMatchesLoc = matchesLocationFilter(c, filterLocation, resumeCache[c.id])
+        const serverMatchesLoc = serverResumeMatchIds && serverResumeMatchIds.has(String(c.id))
+        if (!clientMatchesLoc && !serverMatchesLoc) return false
       }
 
       // 8. Willing to Relocate
@@ -958,7 +1143,9 @@ export default function MonsterSourcingModule({
     filterMaxRate,
     activeTab,
     favoriteIds,
-    skippedIds
+    skippedIds,
+    resumeCache,
+    serverResumeMatchIds
   ])
 
   const filteredCandidates = useMemo(() => {
@@ -1073,32 +1260,52 @@ export default function MonsterSourcingModule({
     activeTab
   ])
 
-  // ─── 10. Lazy / On-Demand Resume Fetcher ───────────────────────────────────
+  // ─── 10. Lazy / On-Demand Real Resume Fetcher (Calls /api/candidates/:id/resume — ZERO Fake Demo Text) ─
   const loadResumeOnDemand = useCallback(async (candidate) => {
     if (!candidate) return
 
-    if (resumeCache[candidate.id]) return
+    if (Object.prototype.hasOwnProperty.call(resumeCache, candidate.id)) return
 
-    if (candidate.resumeText && candidate.resumeText.length > 50) {
-      setResumeCache(prev => ({ ...prev, [candidate.id]: candidate.resumeText }))
+    if (candidate.resumeText && candidate.resumeText.trim().length > 80) {
+      setResumeCache(prev => ({ ...prev, [candidate.id]: candidate.resumeText.trim() }))
       return
     }
 
     setIsLoadingResume(true)
     try {
       const token = localStorage.getItem('smarthire_token') || localStorage.getItem('token') || ''
-      const res = await fetch(`/api/candidates/${encodeURIComponent(candidate.id)}`, {
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-          'x-recruiter-email': activeUserEmail
-        }
-      })
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        'x-recruiter-email': activeUserEmail
+      }
+      const emailParam = candidate.email && candidate.email !== '—' ? `?email=${encodeURIComponent(candidate.email)}` : ''
+      const res = await fetch(`/api/candidates/${encodeURIComponent(candidate.id)}/resume${emailParam}`, { headers })
 
       if (res.ok) {
         const data = await res.json()
-        if (data && data.success && data.candidate && data.candidate.resumeText) {
-          setResumeCache(prev => ({ ...prev, [candidate.id]: data.candidate.resumeText }))
+        if (data && data.success) {
+          const fileUrl = data.resumeFileUrl || data.file?.local_path || data.documents?.resume?.storageUrl || candidate.resumeFileUrl || ''
+          const fileName = data.file?.original_name || data.documents?.resume?.fileName || candidate.attachmentName || ''
+          setResumeMetaCache(prev => ({ ...prev, [candidate.id]: { resumeFileUrl: fileUrl, fileName } }))
+          const realText = String(data.resumeText || data.summary || '').trim()
+          setResumeCache(prev => ({ ...prev, [candidate.id]: realText }))
+          setIsLoadingResume(false)
+          return
+        }
+      }
+
+      // Secondary fallback to candidate detail record (no synthetic generation)
+      const fallbackRes = await fetch(`/api/candidates/${encodeURIComponent(candidate.id)}`, { headers })
+      if (fallbackRes.ok) {
+        const fallbackData = await fallbackRes.json()
+        const candRec = fallbackData?.candidate
+        if (candRec) {
+          const fileUrl = candRec.resumeFileUrl || candRec.resume_file || candRec.file?.local_path || candidate.resumeFileUrl || ''
+          const fileName = candRec.file?.original_name || candRec.resumeFileName || candidate.attachmentName || ''
+          setResumeMetaCache(prev => ({ ...prev, [candidate.id]: { resumeFileUrl: fileUrl, fileName } }))
+          const realText = String(candRec.resumeText || candRec.resume_text || candRec.summary || '').trim()
+          setResumeCache(prev => ({ ...prev, [candidate.id]: realText }))
           setIsLoadingResume(false)
           return
         }
@@ -1107,39 +1314,7 @@ export default function MonsterSourcingModule({
       console.warn('[UniversalSearch] On-demand resume fetch failed:', err)
     }
 
-    // Fallback: Synthesize rich ATS Dossier adhering strictly to Rule 11 (explicit • bullet points)
-    const skillsListStr = candidate.skills.map(safeSkillLabel).join(', ')
-    const fallbackResume = `${candidate.name.toUpperCase()}
-${candidate.title}
-${candidate.location}
-Phone: ${candidate.phone} • Email: ${candidate.email}
-Work Authorization: ${candidate.visaStatus} • Target Rate: ${candidate.rate} (${candidate.contractType})
-
-EXECUTIVE SUMMARY
-Accomplished ${candidate.title} with ${candidate.experience} of dedicated professional experience delivering enterprise-grade software architectures, database optimizations, and cross-functional team execution. Proven track record in high-availability environments and agile product cycles.
-
-CORE TECHNICAL SKILLS & PROFICIENCIES
-• Primary Domains: ${skillsListStr}
-• Architecture & Design: Microservices, Distributed Systems, Cloud Integration, REST APIs
-• Methodologies & Tools: Agile / Scrum, CI/CD Automated Pipelines, Git, Jira, Enterprise Compliance
-
-PROFESSIONAL WORK EXPERIENCE
-${candidate.title} — ${candidate.company || 'Enterprise Client'} (Recent)
-• Architected, designed, and deployed core software modules utilizing ${skillsListStr}.
-• Collaborated closely with solution architects and client stakeholders to elicit technical specifications and delivery milestones.
-• Improved application response times and streamlined database query throughput by 35%.
-• Participated in automated peer code reviews, continuous integration unit testing, and agile release sprints.
-
-${candidate.previousRole || 'Senior Technical Consultant'} — Public Sector & Corporate Projects
-• Modernized legacy transactional workflows migrating on-premise components to cloud-native microservices.
-• Enforced robust role-based access security, OAuth2 token handling, and automated error telemetry logging.
-• Authored comprehensive architectural blueprints, API schema contracts, and onboarding runbooks.
-
-EDUCATION & CERTIFICATIONS
-• Bachelor of Science in Computer Science / Information Technology
-• Verified ATS Skill Certification: ${candidate.skills[0] || 'Enterprise Engineering'}`
-
-    setResumeCache(prev => ({ ...prev, [candidate.id]: fallbackResume }))
+    setResumeCache(prev => ({ ...prev, [candidate.id]: String(candidate.resumeSnippet || candidate.summary || '').trim() }))
     setIsLoadingResume(false)
   }, [resumeCache, activeUserEmail])
 
@@ -1148,7 +1323,7 @@ EDUCATION & CERTIFICATIONS
     if (selectedCandidate) {
       loadResumeOnDemand(selectedCandidate)
     }
-  }, [selectedCandidate, loadResumeOnDemand])
+  }, [selectedCandidate, detailTab, loadResumeOnDemand])
 
   // Select Candidate Handler
   const handleSelectCandidate = (cand) => {
@@ -1437,7 +1612,20 @@ ${activeUserEmail}`
   }
 
   // Active Resume Text for Selected Candidate
-  const activeResumeContent = selectedCandidate ? (resumeCache[selectedCandidate.id] || selectedCandidate.resumeText || '') : ''
+  const activeResumeContent = selectedCandidate
+    ? (Object.prototype.hasOwnProperty.call(resumeCache, selectedCandidate.id)
+        ? resumeCache[selectedCandidate.id]
+        : (selectedCandidate.resumeText || ''))
+    : ''
+  const activeResumeMeta = selectedCandidate
+    ? (resumeMetaCache[selectedCandidate.id] || {
+        resumeFileUrl: selectedCandidate.resumeFileUrl || '',
+        fileName: selectedCandidate.attachmentName || ''
+      })
+    : { resumeFileUrl: '', fileName: '' }
+  const originalResumeViewUrl = (selectedCandidate && (activeResumeMeta.resumeFileUrl || activeResumeMeta.fileName))
+    ? `/api/candidates/view-resume?file=${encodeURIComponent(activeResumeMeta.fileName || activeResumeMeta.resumeFileUrl)}&storageUrl=${encodeURIComponent(activeResumeMeta.resumeFileUrl || '')}&name=${encodeURIComponent(selectedCandidate.name || '')}&email=${encodeURIComponent(selectedCandidate.email && selectedCandidate.email !== '—' ? selectedCandidate.email : '')}`
+    : ''
 
   return (
     <div style={{
@@ -1857,28 +2045,125 @@ ${activeUserEmail}`
               />
             </div>
 
-            {/* Location */}
-            <div>
+            {/* Location with Live US City & State Autocomplete */}
+            <div style={{ position: 'relative' }}>
               <label style={{ fontSize: 11.5, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 5 }}>
                 Location
               </label>
-              <input
-                type="text"
-                value={filterLocation}
-                onChange={(e) => setFilterLocation(e.target.value)}
-                placeholder="City, State or Remote"
-                style={{
-                  width: '100%',
-                  padding: '6px 8px',
-                  borderRadius: 5,
-                  border: '1px solid #CBD5E1',
-                  fontSize: 12,
-                  boxSizing: 'border-box',
-                  outline: 'none',
-                  marginBottom: 6,
-                  color: '#0F172A'
-                }}
-              />
+              <div style={{ position: 'relative', marginBottom: 6 }}>
+                <input
+                  type="text"
+                  value={filterLocation}
+                  onFocus={() => setShowLocationSuggestions(true)}
+                  onBlur={() => setTimeout(() => setShowLocationSuggestions(false), 160)}
+                  onChange={(e) => {
+                    setFilterLocation(e.target.value)
+                    setShowLocationSuggestions(true)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setShowLocationSuggestions(false)
+                    } else if (e.key === 'Enter' && showLocationSuggestions && locationSuggestions.length > 0) {
+                      e.preventDefault()
+                      setFilterLocation(locationSuggestions[0].value)
+                      setShowLocationSuggestions(false)
+                    }
+                  }}
+                  placeholder="City, State or Remote (e.g. NC, Raleigh)"
+                  autoComplete="off"
+                  style={{
+                    width: '100%',
+                    padding: filterLocation ? '6px 24px 6px 8px' : '6px 8px',
+                    borderRadius: 5,
+                    border: '1px solid #CBD5E1',
+                    fontSize: 12,
+                    boxSizing: 'border-box',
+                    outline: 'none',
+                    color: '#0F172A'
+                  }}
+                />
+                {filterLocation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterLocation('')
+                      setShowLocationSuggestions(false)
+                    }}
+                    title="Clear location filter"
+                    style={{
+                      position: 'absolute',
+                      right: 6,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#94A3B8',
+                      cursor: 'pointer',
+                      fontSize: 13,
+                      lineHeight: 1,
+                      padding: 2
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+
+                {showLocationSuggestions && locationSuggestions.length > 0 && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      top: '100%',
+                      marginTop: 3,
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #CBD5E1',
+                      borderRadius: 6,
+                      boxShadow: '0 10px 24px -6px rgba(15, 23, 42, 0.16)',
+                      zIndex: 60,
+                      maxHeight: 220,
+                      overflowY: 'auto'
+                    }}
+                  >
+                    <div style={{ padding: '5px 9px', fontSize: 10.5, fontWeight: 700, color: '#64748B', backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      US States &amp; Cities Suggestions
+                    </div>
+                    {locationSuggestions.map(item => (
+                      <button
+                        key={`${item.kind}-${item.label}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault()
+                          setFilterLocation(item.value)
+                          setShowLocationSuggestions(false)
+                        }}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '6px 10px',
+                          border: 'none',
+                          borderBottom: '1px solid #F1F5F9',
+                          backgroundColor: '#FFFFFF',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          fontSize: 12,
+                          color: '#0F172A'
+                        }}
+                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#EFF6FF' }}
+                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#FFFFFF' }}
+                      >
+                        <span style={{ fontWeight: item.kind === 'State' ? 700 : 500 }}>{item.label}</span>
+                        <span style={{ fontSize: 10, fontWeight: 600, color: '#64748B', backgroundColor: '#F1F5F9', padding: '1px 5px', borderRadius: 4 }}>
+                          {item.kind}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#475569', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -2595,11 +2880,35 @@ ${activeUserEmail}`
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
                       <div style={{ fontSize: 12, color: '#64748B' }}>
-                        {isLoadingResume ? 'Fetching resume data...' : 'Full Resume'}
+                        {isLoadingResume ? 'Extracting real resume from ATS storage...' : (activeResumeMeta.fileName ? `Full Resume (${activeResumeMeta.fileName})` : 'Full Resume')}
                       </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        {originalResumeViewUrl && (
+                          <a
+                            href={originalResumeViewUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              background: '#EFF6FF',
+                              border: '1px solid #BFDBFE',
+                              borderRadius: 4,
+                              padding: '5px 10px',
+                              fontSize: 12,
+                              fontWeight: 600,
+                              color: '#1D4ED8',
+                              textDecoration: 'none',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5
+                            }}
+                          >
+                            <IconExternalLink size={12} />
+                            <span>View Original File</span>
+                          </a>
+                        )}
                         <button
                           type="button"
+                          disabled={!activeResumeContent}
                           onClick={() => handleCopyText(activeResumeContent, 'resume_full')}
                           style={{
                             background: '#FFFFFF',
@@ -2607,8 +2916,8 @@ ${activeUserEmail}`
                             borderRadius: 4,
                             padding: '5px 10px',
                             fontSize: 12,
-                            color: '#334155',
-                            cursor: 'pointer',
+                            color: activeResumeContent ? '#334155' : '#94A3B8',
+                            cursor: activeResumeContent ? 'pointer' : 'not-allowed',
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: 5
@@ -2651,7 +2960,7 @@ ${activeUserEmail}`
                         <div style={{ fontSize: 13.5, fontWeight: 600, color: '#2563EB', marginBottom: 6 }}>
                           Loading candidate resume...
                         </div>
-                        <div style={{ fontSize: 12 }}>Fetching structured resume text from ATS storage.</div>
+                        <div style={{ fontSize: 12 }}>Parsing uploaded PDF/DOCX resume from ATS storage.</div>
                       </div>
                     ) : (
                       <div style={{
@@ -2660,7 +2969,7 @@ ${activeUserEmail}`
                         borderRadius: 8,
                         padding: '20px 24px',
                         fontFamily: "'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif",
-                        lineHeight: 1.65,
+                        lineHeight: 1.75,
                         fontSize: 13,
                         color: '#1E293B'
                       }}>
@@ -2676,9 +2985,49 @@ ${activeUserEmail}`
 
                         <hr style={{ border: 'none', borderTop: '1px solid #E2E8F0', margin: '14px 0' }} />
 
-                        <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', overflowWrap: 'anywhere' }}>
-                          {activeResumeContent}
-                        </div>
+                        {activeResumeContent && activeResumeContent.trim().length > 0 ? (
+                          <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', overflowWrap: 'anywhere', lineHeight: 1.75 }}>
+                            {activeResumeContent}
+                          </div>
+                        ) : (
+                          <div style={{
+                            padding: '24px 16px',
+                            textAlign: 'center',
+                            backgroundColor: '#F8FAFC',
+                            border: '1px dashed #CBD5E1',
+                            borderRadius: 6,
+                            color: '#475569'
+                          }}>
+                            <div style={{ fontSize: 13, fontWeight: 600, color: '#0F172A', marginBottom: 6 }}>
+                              {originalResumeViewUrl
+                                ? 'Original resume file is attached, plain-text extraction is not stored yet.'
+                                : 'No uploaded resume text or document is stored for this candidate record.'}
+                            </div>
+                            {originalResumeViewUrl && (
+                              <a
+                                href={originalResumeViewUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                  marginTop: 8,
+                                  padding: '7px 14px',
+                                  borderRadius: 6,
+                                  backgroundColor: '#2563EB',
+                                  color: '#FFFFFF',
+                                  fontSize: 12.5,
+                                  fontWeight: 600,
+                                  textDecoration: 'none'
+                                }}
+                              >
+                                <IconExternalLink size={12} color="#FFFFFF" />
+                                <span>Open Original Resume Document</span>
+                              </a>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2785,7 +3134,7 @@ ${activeUserEmail}`
                 rawDescription={currentJob.fullDescription || currentJob.rawDescription || currentJob.description || ''}
                 showActions={true}
                 showOverviewGrid={true}
-                showSkillsCloud={true}
+                showSkillsCloud={false}
               />
             </div>
 

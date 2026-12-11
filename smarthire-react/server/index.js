@@ -14351,6 +14351,125 @@ If matching candidates were found, summarize why the top candidate fits the requ
 
 // GET /api/recruiter/email-streams
 // Strictly scoped to the logged-in recruiter (Indeed-style privacy) unless superadmin
+// ─── Fast Full-Text Candidate Resume & Location Search Endpoint ──────────────────
+const US_STATE_ABBR_TO_NAME_SERVER = {
+  al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california',
+  co: 'colorado', ct: 'connecticut', de: 'delaware', dc: 'district of columbia', fl: 'florida',
+  ga: 'georgia', hi: 'hawaii', id: 'idaho', il: 'illinois', in: 'indiana',
+  ia: 'iowa', ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine',
+  md: 'maryland', ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi',
+  mo: 'missouri', mt: 'montana', ne: 'nebraska', nv: 'nevada', nh: 'new hampshire',
+  nj: 'new jersey', nm: 'new mexico', ny: 'new york', nc: 'north carolina', nd: 'north dakota',
+  oh: 'ohio', ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania', ri: 'rhode island',
+  sc: 'south carolina', sd: 'south dakota', tn: 'tennessee', tx: 'texas', ut: 'utah',
+  vt: 'vermont', va: 'virginia', wa: 'washington', wv: 'west virginia', wi: 'wisconsin', wy: 'wyoming'
+};
+const US_STATE_NAME_TO_ABBR_SERVER = Object.fromEntries(
+  Object.entries(US_STATE_ABBR_TO_NAME_SERVER).map(([abbr, name]) => [name, abbr])
+);
+
+function escapeRegexServer(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function candidateMatchesLocationText(fullLocHaystack, rawQuery) {
+  const q = String(rawQuery || '').toLowerCase().trim();
+  if (!q || q === 'any') return true;
+  if (/\bremote\b/i.test(q)) {
+    return /\bremote\b/i.test(fullLocHaystack);
+  }
+  const cleanStateParens = q.replace(/\(([a-z]{2})\)/gi, ', $1').replace(/\s+/g, ' ').trim();
+  const parts = cleanStateParens.split(',').map(p => p.trim()).filter(Boolean);
+  const tokensToTest = new Set();
+
+  for (const part of parts) {
+    if (US_STATE_ABBR_TO_NAME_SERVER[part]) {
+      tokensToTest.add({ type: 'abbr', val: part });
+      tokensToTest.add({ type: 'word', val: US_STATE_ABBR_TO_NAME_SERVER[part] });
+    } else if (US_STATE_NAME_TO_ABBR_SERVER[part]) {
+      tokensToTest.add({ type: 'word', val: part });
+      tokensToTest.add({ type: 'abbr', val: US_STATE_NAME_TO_ABBR_SERVER[part] });
+    } else if (part.length >= 2) {
+      tokensToTest.add({ type: 'word', val: part });
+    }
+  }
+
+  // If query is "city, state", require city OR state if comma separated? Prefer city+state match when both exist, fallback to city+expanded state
+  const cityPart = parts.length >= 2 ? parts[0] : '';
+  const statePart = parts.length >= 2 ? parts[1] : (parts.length === 1 ? parts[0] : '');
+
+  const testToken = (tok) => {
+    if (tok.type === 'abbr') {
+      const rx = new RegExp(`(?:^|[\\s,(/\\-])${escapeRegexServer(tok.val)}(?:$|[\\s,)/.\\-\\d])`, 'i');
+      return rx.test(fullLocHaystack);
+    }
+    const rx = new RegExp(`\\b${escapeRegexServer(tok.val)}\\b`, 'i');
+    return rx.test(fullLocHaystack);
+  };
+
+  if (cityPart && statePart) {
+    const cityMatches = testToken({ type: 'word', val: cityPart });
+    const stateAbbr = US_STATE_NAME_TO_ABBR_SERVER[statePart] || (US_STATE_ABBR_TO_NAME_SERVER[statePart] ? statePart : '');
+    const stateName = US_STATE_ABBR_TO_NAME_SERVER[statePart] || (US_STATE_NAME_TO_ABBR_SERVER[statePart] ? statePart : '');
+    const stateMatches = (stateAbbr && testToken({ type: 'abbr', val: stateAbbr })) ||
+                         (stateName && testToken({ type: 'word', val: stateName })) ||
+                         testToken({ type: 'word', val: statePart });
+    return cityMatches && stateMatches;
+  }
+
+  for (const tok of tokensToTest) {
+    if (testToken(tok)) return true;
+  }
+  return false;
+}
+
+app.get('/api/recruiter/search-resumes', (req, res) => {
+  const { location = '', skills = '', mustSkills = '' } = req.query;
+  const locQ = String(location || '').trim();
+  const skillTokens = String(skills || '').toLowerCase().split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
+  const mustTokens = String(mustSkills || '').toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean);
+
+  if (!locQ && skillTokens.length === 0 && mustTokens.length === 0) {
+    return res.json({ success: true, matchingIds: [], active: false });
+  }
+
+  const matchingIds = [];
+  for (const c of (candidatesStore || [])) {
+    if (!c) continue;
+    const cid = String(c.id || c.candidate_id || c.canId || '');
+    const cem = String(c.email || '').toLowerCase().trim();
+    if (!cid) continue;
+    if (deletedCandidateIds.has(cid.toLowerCase()) || (cem && deletedCandidateIds.has(cem))) continue;
+
+    const resumeFull = String(c.resumeText || c.resume_text || c.documents?.resume?.resumeText || c.legalDocs?.resume?.resumeText || '');
+    const locHaystack = [
+      c.location,
+      c.currentLocation,
+      c.summary,
+      resumeFull,
+      c.extracted_profile?.location
+    ].filter(Boolean).join(' ');
+
+    if (locQ && !candidateMatchesLocationText(locHaystack, locQ)) {
+      if (!( /\bremote\b/i.test(locQ) && c.relocation )) continue;
+    }
+
+    const fullHaystack = (
+      (Array.isArray(c.skills) ? c.skills.join(' ') : String(c.skills || '')) + ' ' +
+      (c.role || '') + ' ' +
+      (c.summary || '') + ' ' +
+      resumeFull
+    ).toLowerCase();
+
+    if (mustTokens.length > 0 && !mustTokens.every(t => fullHaystack.includes(t))) continue;
+    if (skillTokens.length > 0 && !skillTokens.some(t => fullHaystack.includes(t))) continue;
+
+    matchingIds.push(cid);
+  }
+
+  return res.json({ success: true, active: true, count: matchingIds.length, matchingIds });
+});
+
 app.get('/api/recruiter/email-streams', (req, res) => {
   const { recruiterEmail = '', userName = '', role = '' } = req.query;
   const userIdent = (userName || '').toLowerCase().trim();
@@ -14424,6 +14543,7 @@ app.get('/api/recruiter/email-streams', (req, res) => {
       (c.attachmentName && String(c.attachmentName).trim().length > 0) ||
       (c.file && typeof c.file === 'object') ||
       (c.resumeUrl && String(c.resumeUrl).trim().length > 0) ||
+      (c.resumeFileUrl && String(c.resumeFileUrl).trim().length > 0) ||
       (c.legalDocs?.resume?.storageUrl && c.legalDocs.resume.storageUrl.length > 0) ||
       (c.legalDocs?.resume?.hasFile === true) ||
       (c.documents?.resume?.storageUrl && c.documents.resume.storageUrl.length > 0) ||
@@ -14639,8 +14759,8 @@ app.get('/api/recruiter/email-streams', (req, res) => {
       file: resolvedFileObj,
       resumeFileUrl: c.resumeFileUrl || c.resume_file || resolvedFileObj?.local_path || null,
       resumeText: optResumeText,
-      resumeSnippet: rawResumeText.slice(0, 350),
-      hasFullResume: Boolean(rawResumeText.length > 0 || resolvedFileObj),
+      resumeSnippet: rawResumeText.slice(0, 800),
+      hasFullResume: Boolean(rawResumeText.length > 0 || resolvedFileObj || c.resumeFileUrl),
       name: cleanName,
       email: cleanEmail,
       role: cleanRole,
@@ -14755,22 +14875,39 @@ app.get('/api/recruiter/email-streams', (req, res) => {
 // GET /api/candidates/:id/resume — On-demand full resume text and documents loader
 app.get('/api/candidates/:id/resume', async (req, res) => {
   const cid = String(req.params.id || '').toLowerCase().trim();
+  const qEmail = String(req.query.email || '').toLowerCase().trim();
   const cand = (candidatesStore || []).find(c => {
-    return String(c.id || '').toLowerCase() === cid ||
-           String(c.candidate_id || '').toLowerCase() === cid ||
-           String(c.canId || '').toLowerCase() === cid;
+    const idMatch = String(c.id || '').toLowerCase() === cid ||
+                    String(c.candidate_id || '').toLowerCase() === cid ||
+                    String(c.canId || '').toLowerCase() === cid;
+    const emailMatch = qEmail && qEmail !== '—' && String(c.email || '').toLowerCase().trim() === qEmail;
+    return idMatch || emailMatch;
   });
   if (!cand) return res.status(404).json({ success: false, message: 'Candidate not found' });
 
-  let resolvedResumeText = cand.resumeText || cand.resume_text || cand.documents?.resume?.resumeText || cand.summary || '';
-  let resolvedFile = cand.file || (cand.resume_file ? {
-    original_name: cand.resumeFileName || path.basename(String(cand.resume_file)),
-    stored_name: path.basename(String(cand.resume_file)),
-    local_path: String(cand.resume_file)
+  let resolvedResumeText =
+    cand.resumeText ||
+    cand.resume_text ||
+    cand.documents?.resume?.resumeText ||
+    cand.legalDocs?.resume?.resumeText ||
+    '';
+
+  const fallbackStorageUrl =
+    cand.resumeFileUrl ||
+    cand.resume_file ||
+    cand.documents?.resume?.storageUrl ||
+    cand.documents?.resume?.fileUrl ||
+    cand.legalDocs?.resume?.storageUrl ||
+    '';
+
+  let resolvedFile = cand.file || (fallbackStorageUrl ? {
+    original_name: cand.resumeFileName || cand.attachmentName || cand.documents?.resume?.fileName || path.basename(String(fallbackStorageUrl)),
+    stored_name: path.basename(String(fallbackStorageUrl)),
+    local_path: String(fallbackStorageUrl)
   } : null);
 
   // Fallback 1: Check matching screening session (Careers Portal applications)
-  if ((!resolvedResumeText || resolvedResumeText.length < 50) && Array.isArray(screeningStore)) {
+  if ((!resolvedResumeText || resolvedResumeText.trim().length < 80) && Array.isArray(screeningStore)) {
     const candEmailLower = String(cand.email || '').toLowerCase().trim();
     const matchedSession = screeningStore.find(s =>
       (candEmailLower && String(s.candidateEmail || '').toLowerCase().trim() === candEmailLower) ||
@@ -14790,18 +14927,32 @@ app.get('/api/candidates/:id/resume', async (req, res) => {
     }
   }
 
-  // Fallback 2: Live-parse uploaded resume file on disk if resume text is still empty
-  if ((!resolvedResumeText || resolvedResumeText.length < 50) && resolvedFile) {
+  // Fallback 2: Live-parse uploaded resume file on disk if full resume text is missing
+  if ((!resolvedResumeText || resolvedResumeText.trim().length < 80) && resolvedFile) {
     const candidateFilePaths = [];
-    if (resolvedFile.stored_name) {
-      candidateFilePaths.push(path.join(uploadDir, resolvedFile.stored_name));
-      candidateFilePaths.push(path.join(candidateDocsDir, resolvedFile.stored_name));
-    }
-    if (resolvedFile.local_path && resolvedFile.local_path.startsWith('/uploads/')) {
-      candidateFilePaths.push(path.join(uploadDir, resolvedFile.local_path.replace(/^\/uploads\//, '')));
-    }
-    for (const fp of candidateFilePaths) {
-      if (fs.existsSync(fp)) {
+    const pushPathCandidates = (rawPathOrName) => {
+      if (!rawPathOrName) return;
+      const str = String(rawPathOrName).replace(/\\/g, '/').trim();
+      const base = path.basename(str);
+      if (str.startsWith('/uploads/')) {
+        candidateFilePaths.push(path.join(uploadDir, str.replace(/^\/uploads\//, '')));
+      }
+      if (base) {
+        candidateFilePaths.push(path.join(candidateDocsDir, base));
+        candidateFilePaths.push(path.join(uploadDir, base));
+      }
+      if (fs.existsSync(str) && !str.startsWith('/uploads/')) {
+        candidateFilePaths.push(str);
+      }
+    };
+
+    pushPathCandidates(resolvedFile.stored_name);
+    pushPathCandidates(resolvedFile.local_path);
+    pushPathCandidates(fallbackStorageUrl);
+
+    const uniquePaths = [...new Set(candidateFilePaths)];
+    for (const fp of uniquePaths) {
+      if (fs.existsSync(fp) && fs.statSync(fp).isFile()) {
         try {
           const parsed = await parseResumeText(fp, resolvedFile.original_name || path.basename(fp), resolvedFile.mime_type || '');
           if (parsed && parsed.trim().length > 30) {
@@ -14816,8 +14967,13 @@ app.get('/api/candidates/:id/resume', async (req, res) => {
     }
   }
 
+  // Fallback 3: Only use summary if neither file parsing nor stored resumeText produced text
+  if (!resolvedResumeText && cand.summary && String(cand.summary).trim().length > 20) {
+    resolvedResumeText = String(cand.summary).trim();
+  }
+
   // Backfill camelCase resumeText & file in memory if loaded from snake_case
-  if (resolvedResumeText && !cand.resumeText) {
+  if (resolvedResumeText && resolvedResumeText.length > 80 && !cand.resumeText) {
     cand.resumeText = resolvedResumeText;
   }
   if (resolvedFile && !cand.file) {
@@ -14829,9 +14985,10 @@ app.get('/api/candidates/:id/resume', async (req, res) => {
     id: cand.id,
     name: cand.name,
     resumeText: resolvedResumeText,
+    summary: cand.summary || '',
     documents: cand.documents || cand.legalDocs || {},
     file: resolvedFile || null,
-    resumeFileUrl: cand.resumeFileUrl || cand.resume_file || resolvedFile?.local_path || null
+    resumeFileUrl: fallbackStorageUrl || resolvedFile?.local_path || null
   });
 });
 

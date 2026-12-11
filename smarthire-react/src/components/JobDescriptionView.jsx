@@ -10,6 +10,71 @@ import {
  * Renders structured AST with IBM Plex Sans typography, crisp hierarchy, and dual-MIME clipboard copy.
  * Strictly free of decorative emojis and unicode symbols per Rule 1 & Rule 8.
  */
+// Clean helper to highlight key phrases, labels, years of experience, and technical terms inside JD text
+const JD_HIGHLIGHT_RX = /(\b\d+\s*(?:\+|-\s*\d+)?\s*(?:years?|yrs?)\b|\b(?:SQL|MSSQL|MS SQL|MySQL|PostgreSQL|Oracle|NoSQL|MongoDB|Snowflake|Redshift|\.NET\s*Core|\.NET|ASP\.NET|C#|C\+\+|Java\b|Python|JavaScript|TypeScript|React|Angular|Vue|Node\.js|Next\.js|Spring\s*Boot|AWS|Azure|GCP|Docker|Kubernetes|Terraform|CI\/CD|DevOps|Jenkins|Git|JIRA|Agile|Scrum|Kanban|PMBOK|PMO|BRD|FRD|RTM|UAT|SDLC|REST\s*APIs?|GraphQL|Microservices|SAML|SSO|OAuth2?|IIS|Linux|Windows\s*Server|Power\s*BI|Tableau|SSIS|SSRS|SharePoint|ServiceNow|Salesforce|Workday|SAP|HIPAA|WCAG|508|HL7|FHIR|EHR|EDI|HL7|QA|Selenium|Playwright|Postman)\b)/gi;
+
+function renderHighlightedJdLine(line) {
+  if (!line || typeof line !== 'string') return line;
+  const trimmed = line.trim();
+
+  // Check for "Label: rest of line" structure (up to 48 chars label)
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 1 && colonIdx <= 48 && !/^https?:/i.test(trimmed)) {
+    const labelPart = trimmed.slice(0, colonIdx + 1);
+    const bodyPart = trimmed.slice(colonIdx + 1);
+    return (
+      <>
+        <strong style={{ color: '#0f172a', fontWeight: 700 }}>{labelPart}</strong>
+        {renderKeywordSegments(bodyPart, 'body')}
+      </>
+    );
+  }
+
+  return renderKeywordSegments(trimmed, 'line');
+}
+
+function renderKeywordSegments(text, keyPrefix = 'seg') {
+  if (!text) return null;
+  const parts = String(text).split(JD_HIGHLIGHT_RX);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (idx % 2 === 1) {
+      return (
+        <strong key={`${keyPrefix}-${idx}`} style={{ color: '#0f172a', fontWeight: 600 }}>
+          {part}
+        </strong>
+      );
+    }
+    return <React.Fragment key={`${keyPrefix}-${idx}`}>{part}</React.Fragment>;
+  });
+}
+
+function splitSummaryParagraphs(rawSummary = '') {
+  const normalized = String(rawSummary || '')
+    // Break cleanly before inline uppercase headings embedded in prose
+    .replace(/\s+(?=(?:KNOWLEDGE,\s*SKILLS\s+AND\s+ABILITIES(?:\s*\/\s*COMPETENCIES)?|REQUIRED\s+QUALIFICATIONS(?:\s*&\s*SKILLS)?|PREFERRED\s+QUALIFICATIONS|CORE\s+RESPONSIBILITIES|PROJECT\s+OVERVIEW|DESCRIPTION|POSITION\s+SUMMARY)\s*:?)/g, '\n\n')
+    .trim();
+
+  if (!normalized) return [];
+  const rawBlocks = normalized.split(/\n{1,2}/).map(b => b.trim()).filter(Boolean);
+  const finalBlocks = [];
+
+  for (const block of rawBlocks) {
+    // If a paragraph is long (> 340 chars) without line breaks, group cleanly every 2 sentences for scannability
+    if (block.length > 340 && !/^[A-Z0-9\s/,&-]{8,}:?$/.test(block)) {
+      const sentences = block.split(/(?<=[.?!])\s+(?=[A-Z])/).filter(Boolean);
+      if (sentences.length >= 3) {
+        for (let i = 0; i < sentences.length; i += 2) {
+          finalBlocks.push(sentences.slice(i, i + 2).join(' '));
+        }
+        continue;
+      }
+    }
+    finalBlocks.push(block);
+  }
+  return finalBlocks;
+}
+
 export default function JobDescriptionView({
   job,
   rawDescription,
@@ -278,17 +343,20 @@ export default function JobDescriptionView({
         </div>
       )}
 
-      {/* Skills Badges Cloud */}
-      {showSkillsCloud && (
-        (ast.requiredSkills.length > 0 || (ast.preferredSkills && ast.preferredSkills.length > 0)) && (
+      {/* Skills Badges Cloud (Only short keyword tags; never duplicate full-sentence paragraphs) */}
+      {showSkillsCloud && (() => {
+        const shortRequiredTags = (ast.requiredSkills || []).filter(s => s && s.length <= 42 && !/[.;]/.test(s));
+        const shortPreferredTags = (ast.preferredSkills || []).filter(s => s && s.length <= 42 && !/[.;]/.test(s));
+        if (shortRequiredTags.length === 0 && shortPreferredTags.length === 0) return null;
+        return (
           <div style={{ display: 'flex', gap: 20, marginBottom: 22, flexWrap: 'wrap' }}>
-            {ast.requiredSkills.length > 0 && (
+            {shortRequiredTags.length > 0 && (
               <div style={{ flex: '1 1 240px' }}>
                 <div style={{ fontSize: 11, color: '#64748b', fontWeight: 700, fontStyle: 'normal', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   Required Skills &amp; Competencies
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {ast.requiredSkills.map(s => (
+                  {shortRequiredTags.map(s => (
                     <span
                       key={s}
                       style={{
@@ -298,7 +366,7 @@ export default function JobDescriptionView({
                         color: '#1d4ed8',
                         border: '1px solid #bfdbfe',
                         fontSize: 12,
-                        fontWeight: 500,
+                        fontWeight: 600,
                         fontStyle: 'normal'
                       }}
                     >
@@ -309,13 +377,13 @@ export default function JobDescriptionView({
               </div>
             )}
 
-            {ast.preferredSkills && ast.preferredSkills.length > 0 && (
+            {shortPreferredTags.length > 0 && (
               <div style={{ flex: '1 1 240px' }}>
                 <div style={{ fontSize: 11, color: '#64748b', fontWeight: 700, fontStyle: 'normal', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   Preferred Qualifications
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {ast.preferredSkills.map(s => (
+                  {shortPreferredTags.map(s => (
                     <span
                       key={s}
                       style={{
@@ -325,7 +393,7 @@ export default function JobDescriptionView({
                         color: '#7e22ce',
                         border: '1px solid #e9d5ff',
                         fontSize: 12,
-                        fontWeight: 500,
+                        fontWeight: 600,
                         fontStyle: 'normal'
                       }}
                     >
@@ -336,8 +404,8 @@ export default function JobDescriptionView({
               </div>
             )}
           </div>
-        )
-      )}
+        );
+      })()}
 
       {/* Main Structured Body */}
       <div
@@ -345,15 +413,15 @@ export default function JobDescriptionView({
           background: '#ffffff',
           border: '1px solid #e2e8f0',
           borderRadius: 8,
-          padding: '22px 24px'
+          padding: '24px 28px'
         }}
       >
         {/* About the Role / Summary */}
         <section style={{ marginBottom: 24 }}>
           <h3
             style={{
-              margin: '0 0 10px',
-              fontSize: 15,
+              margin: '0 0 12px',
+              fontSize: 15.5,
               fontWeight: 700,
               fontStyle: 'normal',
               color: '#0f172a',
@@ -362,27 +430,52 @@ export default function JobDescriptionView({
           >
             About the Role &amp; Project Summary
           </h3>
-          <p
-            style={{
-              margin: 0,
-              fontSize: 13.5,
-              fontWeight: 400,
-              fontStyle: 'normal',
-              color: '#334155',
-              lineHeight: 1.7
-            }}
-          >
-            {ast.summary}
-          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {splitSummaryParagraphs(ast.summary).map((para, pIdx) => {
+              const isSubheading = /^[A-Z][A-Z0-9\s/,&()-]{6,}:?$/.test(para.trim());
+              if (isSubheading) {
+                return (
+                  <h4
+                    key={`p-${pIdx}`}
+                    style={{
+                      margin: '6px 0 0',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      color: '#0f172a',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.04em'
+                    }}
+                  >
+                    {para.replace(/:+$/, '')}
+                  </h4>
+                );
+              }
+              return (
+                <p
+                  key={`p-${pIdx}`}
+                  style={{
+                    margin: 0,
+                    fontSize: 13.5,
+                    fontWeight: 400,
+                    fontStyle: 'normal',
+                    color: '#334155',
+                    lineHeight: 1.82
+                  }}
+                >
+                  {renderHighlightedJdLine(para)}
+                </p>
+              );
+            })}
+          </div>
         </section>
 
         {/* Key Roles & Responsibilities */}
         {ast.responsibilities && ast.responsibilities.length > 0 && (
-          <section style={{ marginBottom: 24 }}>
+          <section style={{ marginBottom: 24, borderTop: '1px solid #f1f5f9', paddingTop: 20 }}>
             <h3
               style={{
-                margin: '0 0 12px',
-                fontSize: 15,
+                margin: '0 0 14px',
+                fontSize: 15.5,
                 fontWeight: 700,
                 fontStyle: 'normal',
                 color: '#0f172a',
@@ -399,12 +492,12 @@ export default function JobDescriptionView({
                 fontWeight: 400,
                 fontStyle: 'normal',
                 color: '#334155',
-                lineHeight: 1.7
+                lineHeight: 1.8
               }}
             >
               {ast.responsibilities.map((resp, idx) => (
-                <li key={idx} style={{ marginBottom: 8 }}>
-                  {resp}
+                <li key={idx} style={{ marginBottom: 11 }}>
+                  {renderHighlightedJdLine(resp)}
                 </li>
               ))}
             </ul>
@@ -413,11 +506,11 @@ export default function JobDescriptionView({
 
         {/* Required Technical Proficiencies */}
         {ast.requiredSkills && ast.requiredSkills.length > 0 && (
-          <section style={{ marginBottom: (ast.preferredSkills && ast.preferredSkills.length > 0) ? 24 : 0 }}>
+          <section style={{ marginBottom: (ast.preferredSkills && ast.preferredSkills.length > 0) ? 24 : 0, borderTop: '1px solid #f1f5f9', paddingTop: 20 }}>
             <h3
               style={{
-                margin: '0 0 12px',
-                fontSize: 15,
+                margin: '0 0 14px',
+                fontSize: 15.5,
                 fontWeight: 700,
                 fontStyle: 'normal',
                 color: '#0f172a',
@@ -434,12 +527,12 @@ export default function JobDescriptionView({
                 fontWeight: 400,
                 fontStyle: 'normal',
                 color: '#334155',
-                lineHeight: 1.7
+                lineHeight: 1.8
               }}
             >
               {ast.requiredSkills.map((req, idx) => (
-                <li key={idx} style={{ marginBottom: 8 }}>
-                  {req}
+                <li key={idx} style={{ marginBottom: 11 }}>
+                  {renderHighlightedJdLine(req)}
                 </li>
               ))}
             </ul>
@@ -448,11 +541,11 @@ export default function JobDescriptionView({
 
         {/* Preferred Qualifications */}
         {ast.preferredSkills && ast.preferredSkills.length > 0 && (
-          <section>
+          <section style={{ borderTop: '1px solid #f1f5f9', paddingTop: 20 }}>
             <h3
               style={{
-                margin: '0 0 12px',
-                fontSize: 15,
+                margin: '0 0 14px',
+                fontSize: 15.5,
                 fontWeight: 700,
                 fontStyle: 'normal',
                 color: '#0f172a',
@@ -469,12 +562,12 @@ export default function JobDescriptionView({
                 fontWeight: 400,
                 fontStyle: 'normal',
                 color: '#334155',
-                lineHeight: 1.7
+                lineHeight: 1.8
               }}
             >
               {ast.preferredSkills.map((pref, idx) => (
-                <li key={idx} style={{ marginBottom: 8 }}>
-                  {pref}
+                <li key={idx} style={{ marginBottom: 11 }}>
+                  {renderHighlightedJdLine(pref)}
                 </li>
               ))}
             </ul>
