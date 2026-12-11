@@ -3995,7 +3995,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 12
+              gap: 12,
+              flexShrink: 0
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <div style={{
@@ -4069,8 +4070,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
               </div>
             </div>
 
-            {/* Body */}
-            <div style={{ padding: '18px 22px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* Body (Standard block scroll layout so sections NEVER shrink vertically!) */}
+            <div style={{ padding: '18px 22px', overflowY: 'auto', flex: '1 1 auto', minHeight: 0, display: 'block' }}>
               {/* Target Requisition Switcher Bar */}
               <div style={{
                 display: 'flex',
@@ -4081,7 +4082,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
                 backgroundColor: '#F1F5F9',
                 border: '1px solid #E2E8F0',
                 borderRadius: 8,
-                flexWrap: 'wrap'
+                flexWrap: 'wrap',
+                marginBottom: 14
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 220 }}>
                   <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
@@ -4149,7 +4151,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
                     padding: '12px 15px',
                     backgroundColor: '#EFF6FF',
                     border: '1px solid #93C5FD',
-                    borderRadius: 8
+                    borderRadius: 8,
+                    marginBottom: 14
                   }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 5 }}>
                       <span style={{ fontSize: 11, fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
@@ -4226,7 +4229,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                       slate: { bg: '#F1F5F9', color: '#334155', border: '#CBD5E1' }
                     }
                     return (
-                      <div style={{ border: '1px solid #CBD5E1', borderRadius: 8, overflow: 'hidden' }}>
+                      <div style={{ border: '1px solid #CBD5E1', borderRadius: 8, overflowX: 'auto', marginBottom: 14 }}>
                         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, textAlign: 'left' }}>
                           <thead>
                             <tr style={{ backgroundColor: '#F1F5F9' }}>
@@ -4270,7 +4273,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                   })()}
 
                   {/* Matched vs Missing Skills */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginBottom: 14 }}>
                     <div style={{ padding: '12px 14px', backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 8 }}>
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: '#15803D', marginBottom: 8 }}>
                         Matching Skills ({aiMatchResult.matchingSkills?.length || 0})
@@ -4323,7 +4326,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 10
+              gap: 10,
+              flexShrink: 0
             }}>
               <button
                 type="button"
