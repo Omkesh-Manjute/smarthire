@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import JobDescriptionView from '../components/JobDescriptionView'
 import { parseJobDescriptionToAST, formatJobDescriptionText } from '../utils/formatJobDescription'
 
@@ -520,8 +520,16 @@ export default function MonsterSourcingModule({
   const [outreachCandidate, setOutreachCandidate] = useState(null)
   const [outreachSubject, setOutreachSubject] = useState('')
   const [outreachEmailBody, setOutreachEmailBody] = useState('')
+  const [outreachEmailHtml, setOutreachEmailHtml] = useState('')
+  const emailEditorRef = useRef(null)
   const [isSendingEmail, setIsSendingEmail] = useState(false)
   const [copiedEmailText, setCopiedEmailText] = useState(false)
+
+  useEffect(() => {
+    if (showEmailModal && emailEditorRef.current) {
+      emailEditorRef.current.innerHTML = outreachEmailHtml || ''
+    }
+  }, [showEmailModal, outreachCandidate])
 
   // ─── 6. UI Feedback & Interactions ─────────────────────────────────────────
   const [pushedIds, setPushedIds] = useState(new Set())
@@ -1214,17 +1222,18 @@ EDUCATION & CERTIFICATIONS
     setTimeout(() => setCopiedField(null), 2000)
   }
 
-  // ─── 11. Open Dedicated In-App Direct Outreach Email Modal with Formatted JD ──
+  // ─── 11. Open Dedicated In-App Direct Outreach Email Modal with Rich Formatted JD ──
   const handleOpenEmailModal = (cand) => {
     if (!cand) return
     setOutreachCandidate(cand)
     const rawTitle = currentJob?.title || cand.title || 'Technical Specialist'
     const targetTitle = String(rawTitle).trim()
-    const fullJdBody = currentJob?.fullDescription || currentJob?.rawDescription || currentJob?.description || ''
-    const ast = parseJobDescriptionToAST(fullJdBody, currentJob || {})
+    // Prefer rawDescription when available so AST parses cleanly from original source without double overview blocks
+    const rawSourceText = currentJob?.rawDescription || currentJob?.description || currentJob?.fullDescription || ''
+    const ast = parseJobDescriptionToAST(rawSourceText, currentJob || {})
 
     // Resolve clear work arrangement (Remote / Hybrid / Onsite) for Subject Line
-    const rawModeText = `${currentJob?.workMode || ''} ${ast?.meta?.workMode || ''} ${fullJdBody}`.toLowerCase()
+    const rawModeText = `${currentJob?.workMode || ''} ${ast?.meta?.workMode || ''} ${rawSourceText}`.toLowerCase()
     let resolvedWorkMode = ast?.meta?.workMode || currentJob?.workMode || 'Onsite'
     if (/\bremote\b/i.test(currentJob?.workMode || '') || /\b100%\s*remote\b|\bfully\s*remote\b/i.test(rawModeText)) {
       resolvedWorkMode = 'Remote'
@@ -1242,18 +1251,60 @@ EDUCATION & CERTIFICATIONS
       `Immediate Opportunity: ${targetTitle}${hasModeInTitle ? '' : ` (${resolvedWorkMode}${resolvedLocation ? ` - ${resolvedLocation}` : ''})`}`
     )
 
-    const formattedJdText = formatJobDescriptionText(ast, currentJob || {})
+    // Strictly EXCLUDE Requisition ID, Rate, and Submission Deadline from candidate outreach
+    const safeSpecs = (ast.specifications || []).filter(s =>
+      !/requisition\s*id|req\s*id|\brate\b|deadline|position\s*number/i.test(s.label || '')
+    )
+
+    const escapeHtml = (str = '') => String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+
+    const safeResponsibilities = (ast.responsibilities || []).filter(
+      r => !/submission\s*deadline|requisition\s*id|\brate\b.*\$\d+/i.test(r)
+    )
+    const safeReqSkills = (ast.requiredSkills || []).filter(
+      s => !/submission\s*deadline|requisition\s*id|\brate\b.*\$\d+/i.test(s)
+    )
+    const safePrefSkills = (ast.preferredSkills || []).filter(
+      s => !/submission\s*deadline|requisition\s*id|\brate\b.*\$\d+/i.test(s)
+    )
+
+    const cleanSummaryText = String(ast.summary || '')
+      .replace(/POSITION OVERVIEW[\s\S]*?(?=\n\n|$)/i, '')
+      .trim()
+
+    // Plain-text version (clean, no === banners, no rate/reqId/deadline, no duplicate overview)
+    const textSections = []
+    if (safeSpecs.length > 0) {
+      textSections.push('POSITION OVERVIEW\n' + safeSpecs.map(s => `• ${s.label}: ${s.value}`).join('\n'))
+    }
+    if (cleanSummaryText) {
+      textSections.push(`ABOUT THE ROLE\n${cleanSummaryText}`)
+    }
+    if (safeResponsibilities.length > 0) {
+      textSections.push('KEY ROLES & RESPONSIBILITIES\n' + safeResponsibilities.map(r => `• ${r}`).join('\n'))
+    }
+    if (safeReqSkills.length > 0) {
+      textSections.push('REQUIRED QUALIFICATIONS & SKILLS\n' + safeReqSkills.map(s => `• ${s}`).join('\n'))
+    }
+    if (safePrefSkills.length > 0) {
+      textSections.push('PREFERRED QUALIFICATIONS\n' + safePrefSkills.map(s => `• ${s}`).join('\n'))
+    }
+
     const recName = String(currentUser?.name || '').trim() || 'Omkesh Manjute'
+    const matchedSkillsPreview = cand.skills.slice(0, 3).map(safeSkillLabel).filter(Boolean).join(', ')
 
     const draftedBody = `Hi ${cand.name},
 
 I hope this email finds you well.
 
-I reviewed your background in ${cand.skills.slice(0, 3).map(safeSkillLabel).join(', ')} and wanted to reach out regarding an immediate ${resolvedWorkMode} opening for ${targetTitle}${resolvedLocation ? ` in ${resolvedLocation}` : ''}.
+I reviewed your background${matchedSkillsPreview ? ` in ${matchedSkillsPreview}` : ''} and wanted to reach out regarding an immediate ${resolvedWorkMode} opening for ${targetTitle}${resolvedLocation ? ` in ${resolvedLocation}` : ''}.
 
-${formattedJdText}
+${textSections.join('\n\n')}
 
-If you are interested and available, please reply with your updated resume, best contact number, expected rate, and availability for an interview.
+If you are interested and available, please reply with your updated resume, best contact number, and availability for an interview.
 
 Looking forward to hearing from you.
 
@@ -1261,13 +1312,45 @@ Best regards,
 ${recName}
 ${activeUserEmail}`
 
+    // Rich HTML version with clean bold headings and key highlights
+    const highlightStyle = 'background-color: #FEF08A; color: #0F172A; font-weight: 700; padding: 1px 5px; border-radius: 3px;'
+    const headingStyle = 'font-size: 13.5px; font-weight: 700; color: #0F172A; margin: 14px 0 6px 0; text-transform: uppercase; letter-spacing: 0.03em;'
+    const specListHtml = safeSpecs.map(s => {
+      const label = s.label || ''
+      const val = escapeHtml(s.value || '')
+      const isHighlight = /position\s*title|work\s*location|work\s*arrangement/i.test(label)
+      return `<li style="margin-bottom: 4px;"><strong>${escapeHtml(label)}:</strong> ${isHighlight ? `<span style="${highlightStyle}">${val}</span>` : `<strong>${val}</strong>`}</li>`
+    }).join('')
+
+    const draftedHtml = `<div style="font-family: 'Segoe UI', Arial, sans-serif; font-size: 13.5px; line-height: 1.65; color: #1E293B;">
+  <p style="margin: 0 0 10px 0;">Hi <strong>${escapeHtml(cand.name)}</strong>,</p>
+  <p style="margin: 0 0 10px 0;">I hope this email finds you well.</p>
+  <p style="margin: 0 0 14px 0;">I reviewed your background${matchedSkillsPreview ? ` in <strong>${escapeHtml(matchedSkillsPreview)}</strong>` : ''} and wanted to reach out regarding an immediate <span style="${highlightStyle}">${escapeHtml(resolvedWorkMode)}</span> opening for <span style="${highlightStyle}">${escapeHtml(targetTitle)}</span>${resolvedLocation ? ` in <strong>${escapeHtml(resolvedLocation)}</strong>` : ''}.</p>
+  ${safeSpecs.length > 0 ? `<div style="${headingStyle}">Position Overview</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${specListHtml}</ul>` : ''}
+  ${cleanSummaryText ? `<div style="${headingStyle}">About the Role</div><p style="margin: 0 0 12px 0;">${escapeHtml(cleanSummaryText)}</p>` : ''}
+  ${safeResponsibilities.length > 0 ? `<div style="${headingStyle}">Key Roles &amp; Responsibilities</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${safeResponsibilities.map(r => `<li style="margin-bottom: 4px;">${escapeHtml(r)}</li>`).join('')}</ul>` : ''}
+  ${safeReqSkills.length > 0 ? `<div style="${headingStyle}">Required Qualifications &amp; Skills</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${safeReqSkills.map(s => `<li style="margin-bottom: 4px;"><strong>${escapeHtml(s)}</strong></li>`).join('')}</ul>` : ''}
+  ${safePrefSkills.length > 0 ? `<div style="${headingStyle}">Preferred Qualifications</div><ul style="margin: 0 0 12px 0; padding-left: 18px;">${safePrefSkills.map(s => `<li style="margin-bottom: 4px;">${escapeHtml(s)}</li>`).join('')}</ul>` : ''}
+  <p style="margin: 14px 0 10px 0;">If you are interested and available, please reply with your <strong>updated resume</strong>, <strong>best contact number</strong>, and availability for an interview.</p>
+  <p style="margin: 0 0 12px 0;">Looking forward to hearing from you.</p>
+  <p style="margin: 0;">Best regards,<br/><strong>${escapeHtml(recName)}</strong><br/>${escapeHtml(activeUserEmail)}</p>
+</div>`
+
     setOutreachEmailBody(draftedBody)
+    setOutreachEmailHtml(draftedHtml)
     setShowEmailModal(true)
+    setTimeout(() => {
+      if (emailEditorRef.current) {
+        emailEditorRef.current.innerHTML = draftedHtml
+      }
+    }, 0)
   }
 
   // Send Direct Outreach Email Handler (In-App Dispatch)
   const handleSendOutreachEmail = async () => {
-    if (!outreachCandidate || !outreachEmailBody) return
+    const latestText = emailEditorRef.current ? emailEditorRef.current.innerText : outreachEmailBody
+    const latestHtml = emailEditorRef.current ? emailEditorRef.current.innerHTML : outreachEmailHtml
+    if (!outreachCandidate || (!latestText && !latestHtml)) return
     setIsSendingEmail(true)
     try {
       const res = await fetch('/api/recruiter/monster/send-outreach', {
@@ -1280,7 +1363,8 @@ ${activeUserEmail}`
           toEmail: outreachCandidate.email,
           candidateName: outreachCandidate.name,
           subject: outreachSubject,
-          emailBody: outreachEmailBody,
+          emailBody: latestText,
+          emailHtml: latestHtml,
           fromEmail: activeUserEmail
         })
       })
@@ -2824,26 +2908,33 @@ ${activeUserEmail}`
                 />
               </div>
 
-              {/* Body */}
-              <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
+              {/* Body: Editable Rich Formatted Email Workspace (Preserves Bold & Highlights) */}
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 700, color: '#334155', display: 'block', marginBottom: 4 }}>
                   Email Message &amp; Formatted Job Description:
                 </label>
-                <textarea
-                  value={outreachEmailBody}
-                  onChange={(e) => setOutreachEmailBody(e.target.value)}
-                  rows={16}
+                <div
+                  ref={emailEditorRef}
+                  contentEditable
+                  suppressContentEditableWarning
+                  onInput={(e) => {
+                    setOutreachEmailBody(e.currentTarget.innerText || '')
+                    setOutreachEmailHtml(e.currentTarget.innerHTML || '')
+                  }}
                   style={{
                     width: '100%',
-                    padding: '12px 14px',
-                    fontSize: 13,
+                    minHeight: 330,
+                    maxHeight: 420,
+                    overflowY: 'auto',
+                    padding: '14px 16px',
+                    fontSize: 13.5,
                     fontFamily: 'var(--font-sans)',
                     lineHeight: 1.65,
                     borderRadius: 6,
                     border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
                     color: '#1E293B',
                     boxSizing: 'border-box',
-                    resize: 'vertical',
                     outline: 'none'
                   }}
                 />
@@ -2861,8 +2952,23 @@ ${activeUserEmail}`
             }}>
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(outreachEmailBody)
+                onClick={async () => {
+                  const textVal = emailEditorRef.current ? emailEditorRef.current.innerText : outreachEmailBody
+                  const htmlVal = emailEditorRef.current ? emailEditorRef.current.innerHTML : outreachEmailHtml
+                  try {
+                    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write && htmlVal) {
+                      await navigator.clipboard.write([
+                        new ClipboardItem({
+                          'text/html': new Blob([htmlVal], { type: 'text/html' }),
+                          'text/plain': new Blob([textVal], { type: 'text/plain' })
+                        })
+                      ])
+                    } else {
+                      await navigator.clipboard.writeText(textVal)
+                    }
+                  } catch (_) {
+                    navigator.clipboard?.writeText(textVal).catch(() => {})
+                  }
                   setCopiedEmailText(true)
                   setTimeout(() => setCopiedEmailText(false), 2000)
                 }}

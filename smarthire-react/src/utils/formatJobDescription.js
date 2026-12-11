@@ -463,15 +463,28 @@ export function parseJobDescriptionToAST(rawText = '', jobMeta = {}) {
   let preferredSkills = Array.isArray(metaObj.preferredSkills) ? [...metaObj.preferredSkills] : 
                         (Array.isArray(metaObj.preferred_skills) ? [...metaObj.preferred_skills] : []);
 
-  const hasSectionHeaders = /KEY ROLES & RESPONSIBILITIES|ROLES & RESPONSIBILITIES|PROJECT SUMMARY & OBJECTIVE|ABOUT THE ROLE|JOB SUMMARY|\bSUMMARY\b|\bOVERVIEW\b/i.test(text);
+  // 2b. Strip previously generated POSITION OVERVIEW header block if re-parsing formatted JD text
+  text = text.replace(
+    /^[\s\S]{0,40}?POSITION OVERVIEW\s*[\r\n]+[-=]{3,}[\r\n]+(?:[•\-\*]\s*[^\r\n]+[\r\n]*)+/i,
+    ''
+  ).trim();
+
+  const hasSectionHeaders = /KEY ROLES & RESPONSIBILITIES|ROLES & RESPONSIBILITIES|PROJECT SUMMARY & OBJECTIVE|ABOUT THE ROLE|JOB SUMMARY|\bSUMMARY\b/i.test(text);
 
   if (hasSectionHeaders) {
-    const summaryMatch = text.match(/(?:PROJECT SUMMARY & OBJECTIVE|ABOUT THE ROLE|JOB SUMMARY|SUMMARY|OVERVIEW)[:\s=-]*\n([\s\S]*?)(?=(?:[=-]{5,}|\n[ \t]*[A-Z][A-Za-z0-9\s&]{2,28}\n|KEY ROLES|ROLES & RESPONSIBILITIES|REQUIRED TECHNICAL|REQUIRED QUALIFICATIONS|REQUIRED SKILLS|$))/i);
+    const summaryMatch = text.match(/(?:PROJECT SUMMARY & OBJECTIVE|ABOUT THE ROLE|JOB SUMMARY|SUMMARY)[:\s=-]*\n([\s\S]*?)(?=(?:[=-]{5,}|\n[ \t]*[A-Z][A-Za-z0-9\s&]{2,28}\n|KEY ROLES|ROLES & RESPONSIBILITIES|REQUIRED TECHNICAL|REQUIRED QUALIFICATIONS|REQUIRED SKILLS|$))/i);
     if (summaryMatch && summaryMatch[1].trim()) {
       summary = summaryMatch[1]
         .replace(/[=-]{5,}/g, '')
         .split(/\r?\n/)
-        .filter(l => !/^[=-]{3,}$/.test(l.trim()))
+        .filter(l => {
+          const t = l.trim();
+          if (!t || /^[=-]{3,}$/.test(t)) return false;
+          if (/^[•\-\*]?\s*(?:Position Title|Requisition ID|Client\s*\/\s*Agency|Work Location|Work Arrangement|Employment Type|Interview Type|Target Rate|Target Start Date|Target End Date|Submission Deadline)\s*:/i.test(t)) {
+            return false;
+          }
+          return true;
+        })
         .join('\n')
         .trim();
     }

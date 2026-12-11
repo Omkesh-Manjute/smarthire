@@ -17076,8 +17076,8 @@ app.post('/api/recruiter/ai-match-batch', express.json({ limit: '10mb' }), async
 // 5. POST /api/recruiter/monster/send-outreach
 app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res) => {
   try {
-    const { toEmail, candidateName, subject, emailBody, fromEmail: reqFromEmail } = req.body || {};
-    if (!toEmail || !emailBody) {
+    const { toEmail, candidateName, subject, emailBody, emailHtml, fromEmail: reqFromEmail } = req.body || {};
+    if (!toEmail || (!emailBody && !emailHtml)) {
       return res.status(400).json({ success: false, error: 'Recipient email and email body are required' });
     }
 
@@ -17118,8 +17118,9 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
             from: `"${senderDisplayName}" <${fromEmail}>`,
             to: toEmail,
             replyTo: fromEmail,
-            subject: subject || 'Immediate Opportunity — SmartHire',
-            text: emailBody
+            subject: subject || 'Immediate Opportunity',
+            text: emailBody || '',
+            html: emailHtml || undefined
           });
           transporter.close();
           sentViaSmtp = true;
@@ -17153,8 +17154,9 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
               from: `"${senderDisplayName} (SmartHire)" <${relay.email}>`,
               to: toEmail,
               replyTo: recruiterEmail,
-              subject: subject || 'Immediate Opportunity — SmartHire',
-              text: emailBody
+              subject: subject || 'Immediate Opportunity',
+              text: emailBody || '',
+              html: emailHtml || undefined
             });
             relayTransporter.close();
             sentViaSmtp = true;
