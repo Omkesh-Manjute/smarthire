@@ -17520,10 +17520,17 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
   }
 });
 
-// 5b. POST /api/recruiter/monster/send-bulk-outreach (Pooled SMTP + Hostinger Relay Fallback)
+// 5b. POST /api/recruiter/monster/send-bulk-outreach (Pooled SMTP + Adaptive Pacing + Hostinger Relay Fallback)
 app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb' }), async (req, res) => {
   try {
-    const { recipients = [], subject, emailBody, emailHtml, fromEmail: reqFromEmail } = req.body || {};
+    const {
+      recipients = [],
+      subject,
+      emailBody,
+      emailHtml,
+      fromEmail: reqFromEmail,
+      deliveryChannel = 'auto'
+    } = req.body || {};
     if (!Array.isArray(recipients) || recipients.length === 0 || (!emailBody && !emailHtml)) {
       return res.status(400).json({ success: false, error: 'Recipients list and email body are required' });
     }
@@ -17583,17 +17590,18 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
       return { personalText, personalHtml };
     };
 
-    // Build ordered SMTP transport attempts (Primary first if configured & not on cooldown, then Hostinger relays)
+    // Build ordered SMTP transport attempts according to deliveryChannel ('auto' | 'personal' | 'hostinger')
     const attempts = [];
-    if (cleanedPass && getSmtpCooldownRemainingMs(fromEmail) === 0) {
+    if (deliveryChannel !== 'hostinger' && cleanedPass && (deliveryChannel === 'personal' || getSmtpCooldownRemainingMs(fromEmail) === 0)) {
       attempts.push({
         isRelay: false,
         email: fromEmail,
+        delayMs: 1100, // Gentle Yahoo/BizMail pacing to reduce 554 6.6.0 burst throttling
         fromHeader: `"${senderDisplayName}" <${fromEmail}>`,
         replyTo: fromEmail,
         transporterOpts: {
           pool: true,
-          maxConnections: 2,
+          maxConnections: 1,
           maxMessages: 100,
           host: smtpHost,
           port,
@@ -17606,26 +17614,29 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
         }
       });
     }
-    for (const relay of getConfiguredHostingerRelays()) {
-      attempts.push({
-        isRelay: true,
-        email: relay.email,
-        fromHeader: `"${senderDisplayName} (SmartHire)" <${relay.email}>`,
-        replyTo: recruiterEmail,
-        transporterOpts: {
-          pool: true,
-          maxConnections: 2,
-          maxMessages: 100,
-          host: relay.host,
-          port: relay.port,
-          secure: relay.secure,
-          auth: { user: relay.email, pass: relay.pass },
-          tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-          connectionTimeout: 10000,
-          greetingTimeout: 10000,
-          socketTimeout: 15000
-        }
-      });
+    if (deliveryChannel !== 'personal') {
+      for (const relay of getConfiguredHostingerRelays()) {
+        attempts.push({
+          isRelay: true,
+          email: relay.email,
+          delayMs: 350,
+          fromHeader: `"${senderDisplayName} (SmartHire)" <${relay.email}>`,
+          replyTo: recruiterEmail,
+          transporterOpts: {
+            pool: true,
+            maxConnections: 2,
+            maxMessages: 100,
+            host: relay.host,
+            port: relay.port,
+            secure: relay.secure,
+            auth: { user: relay.email, pass: relay.pass },
+            tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 15000
+          }
+        });
+      }
     }
 
     if (attempts.length === 0) {
@@ -17637,6 +17648,7 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
 
     const delivered = [];
     const failed = [];
+    const channelCounts = {};
     let pending = [...uniqueRecipients];
     let lastFrom = fromEmail;
     let usedRelay = false;
@@ -17663,9 +17675,10 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
             text: personalText,
             html: personalHtml
           });
-          delivered.push({ id: rec.id, email: rec.email, name: rec.name });
+          delivered.push({ id: rec.id, email: rec.email, name: rec.name, channel: attempt.email });
+          channelCounts[attempt.email] = (channelCounts[attempt.email] || 0) + 1;
           lastFrom = attempt.email;
-          usedRelay = attempt.isRelay;
+          if (attempt.isRelay) usedRelay = true;
         } catch (sendErr) {
           console.warn(`[MonsterBulkOutreach] ${attempt.email} -> ${rec.email} failed:`, sendErr.message);
           if (!attempt.isRelay && isSmtpBurstOrAuthLock(sendErr.message)) {
@@ -17681,7 +17694,7 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
           }
         }
         if (i < pending.length - 1 && !authBlocked) {
-          await new Promise(r => setTimeout(r, 140));
+          await new Promise(r => setTimeout(r, attempt.delayMs || 350));
         }
       }
 
@@ -17695,6 +17708,8 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
       failed.push({ id: rem.id, email: rem.email, name: rem.name, error: rem._err || 'SMTP delivery failed' });
     }
 
+    console.log(`[MonsterBulkOutreach] Chunk finished: ${delivered.length} delivered, ${failed.length} failed. Channels: ${JSON.stringify(channelCounts)}`);
+
     return res.json({
       success: delivered.length > 0,
       sentCount: delivered.length,
@@ -17702,10 +17717,11 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
       delivered,
       deliveredIds: delivered.map(d => d.id).filter(Boolean),
       failed,
+      channelCounts,
       from: lastFrom,
       usingRelay: usedRelay,
       message: delivered.length > 0
-        ? `Delivered ${delivered.length} email${delivered.length === 1 ? '' : 's'}${failed.length > 0 ? ` (${failed.length} failed)` : ''} via ${lastFrom}`
+        ? `Delivered ${delivered.length} email${delivered.length === 1 ? '' : 's'}${failed.length > 0 ? ` (${failed.length} failed)` : ''} via ${Object.keys(channelCounts).join(' + ')}`
         : (failed[0]?.error || 'Bulk email delivery failed')
     });
   } catch (err) {

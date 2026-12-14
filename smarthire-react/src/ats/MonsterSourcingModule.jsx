@@ -495,7 +495,15 @@ export default function MonsterSourcingModule({
   const [outreachCandidate, setOutreachCandidate] = useState(null)
   const [bulkOutreachRecipients, setBulkOutreachRecipients] = useState([])
   const [selectedEmailIds, setSelectedEmailIds] = useState(new Set())
-  const [emailedCandidateIds, setEmailedCandidateIds] = useState(new Set())
+  const [emailedCandidateIds, setEmailedCandidateIds] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('smarthire_sourcing_emailed_ids') || '[]')
+      return new Set(Array.isArray(saved) ? saved : [])
+    } catch (_) {
+      return new Set()
+    }
+  })
+  const [bulkDeliveryChannel, setBulkDeliveryChannel] = useState('auto') // 'auto' | 'hostinger' | 'personal'
   const [bulkSendProgress, setBulkSendProgress] = useState(null)
   const bulkSendCancelRef = useRef(false)
   const [outreachSubject, setOutreachSubject] = useState('')
@@ -1835,18 +1843,19 @@ ${plainSignaturePrefix}${finalSignatureText}`
     const latestHtml = emailEditorRef.current ? emailEditorRef.current.innerHTML : outreachEmailHtml
     if (!latestText && !latestHtml) return
 
-    // Bulk multi-candidate dispatch in safe chunks of 10
+    // Bulk multi-candidate dispatch in safe chunks of 6
     if (bulkOutreachRecipients.length > 0) {
       const recipientsToSend = bulkOutreachRecipients.filter(r => isValidCandidateEmail(r?.email))
       if (recipientsToSend.length === 0) return
 
       setIsSendingEmail(true)
       bulkSendCancelRef.current = false
-      const chunkSize = 10
+      const chunkSize = 6
       let totalSent = 0
       let totalFailed = 0
       let lastError = ''
-      setBulkSendProgress({ total: recipientsToSend.length, sent: 0, failed: 0, done: false, cancelled: false })
+      const channelCounts = {}
+      setBulkSendProgress({ total: recipientsToSend.length, sent: 0, failed: 0, done: false, cancelled: false, channelCounts: {} })
 
       try {
         for (let i = 0; i < recipientsToSend.length; i += chunkSize) {
@@ -1871,7 +1880,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
               subject: outreachSubject,
               emailBody: latestText,
               emailHtml: latestHtml,
-              fromEmail: activeUserEmail
+              fromEmail: activeUserEmail,
+              deliveryChannel: bulkDeliveryChannel
             })
           })
 
@@ -1881,11 +1891,19 @@ ${plainSignaturePrefix}${finalSignatureText}`
           totalSent += sentNow
           totalFailed += failedNow
           if (!data?.success && data?.error) lastError = data.error
+          if (data?.channelCounts && typeof data.channelCounts === 'object') {
+            for (const [ch, cnt] of Object.entries(data.channelCounts)) {
+              channelCounts[ch] = (channelCounts[ch] || 0) + Number(cnt || 0)
+            }
+          }
 
           if (Array.isArray(data?.deliveredIds) && data.deliveredIds.length > 0) {
             setEmailedCandidateIds(prev => {
               const next = new Set(prev)
               data.deliveredIds.forEach(id => next.add(id))
+              try {
+                localStorage.setItem('smarthire_sourcing_emailed_ids', JSON.stringify(Array.from(next).slice(-500)))
+              } catch (_) {}
               return next
             })
           }
@@ -1895,7 +1913,8 @@ ${plainSignaturePrefix}${finalSignatureText}`
             sent: totalSent,
             failed: totalFailed,
             done: i + chunkSize >= recipientsToSend.length,
-            cancelled: false
+            cancelled: false,
+            channelCounts: { ...channelCounts }
           })
         }
 
@@ -1905,16 +1924,17 @@ ${plainSignaturePrefix}${finalSignatureText}`
             sent: totalSent,
             failed: totalFailed,
             done: true,
-            cancelled: false
+            cancelled: false,
+            channelCounts: { ...channelCounts }
           })
+          const channelSummary = Object.entries(channelCounts).map(([ch, n]) => `${n} via ${ch}`).join(', ')
           setToastMessage(
             totalSent > 0
-              ? `Bulk outreach delivered to ${totalSent} of ${recipientsToSend.length} candidates${totalFailed > 0 ? ` (${totalFailed} failed)` : ''}.`
+              ? `Delivered ${totalSent}/${recipientsToSend.length} (${channelSummary || 'SMTP'})${totalFailed > 0 ? ` · ${totalFailed} failed` : ''}.`
               : (lastError || 'Bulk SMTP delivery failed. Check Settings -> Email Configuration.')
           )
           if (totalSent > 0 && totalFailed === 0) {
             setSelectedEmailIds(new Set())
-            setTimeout(() => setShowEmailModal(false), 900)
           }
         } else {
           setToastMessage(`Bulk send stopped (${totalSent} delivered before cancel).`)
@@ -1923,7 +1943,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
         setToastMessage('Server error during bulk email dispatch.')
       } finally {
         setIsSendingEmail(false)
-        setTimeout(() => setToastMessage(null), 4500)
+        setTimeout(() => setToastMessage(null), 5000)
       }
       return
     }
@@ -2210,14 +2230,15 @@ ${plainSignaturePrefix}${finalSignatureText}`
               <div
                 style={{
                   position: 'absolute',
-                  top: 'calc(100% + 5px)',
+                  top: 'calc(100% + 4px)',
                   right: 0,
-                  width: 'max(100%, 580px)',
-                  maxWidth: 'calc(100vw - 88px)',
+                  width: 'min(100%, 490px)',
+                  minWidth: 410,
+                  maxWidth: 'calc(100vw - 110px)',
                   backgroundColor: '#FFFFFF',
                   border: '1px solid #CBD5E1',
-                  borderRadius: 7,
-                  boxShadow: '0 16px 36px -8px rgba(15, 23, 42, 0.22)',
+                  borderRadius: 6,
+                  boxShadow: '0 14px 30px -8px rgba(15, 23, 42, 0.2)',
                   zIndex: 90,
                   overflow: 'hidden',
                   display: 'flex',
@@ -2226,19 +2247,19 @@ ${plainSignaturePrefix}${finalSignatureText}`
               >
                 {/* Header Toolbar with Work Mode Filter Tabs */}
                 <div style={{
-                  padding: '5px 9px',
+                  padding: '3px 7px',
                   backgroundColor: '#F8FAFC',
                   borderBottom: '1px solid #E2E8F0',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   flexWrap: 'wrap',
-                  gap: 6
+                  gap: 4
                 }}>
-                  <div style={{ fontSize: 10.5, fontWeight: 700, color: '#0F172A' }}>
+                  <div style={{ fontSize: 9.5, fontWeight: 700, color: '#0F172A' }}>
                     Active Requisitions ({filteredActiveRequisitions.length})
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 2.5 }}>
                     {['all', 'Remote', 'Hybrid', 'Onsite'].map(mode => {
                       const active = reqModeFilter === mode
                       return (
@@ -2247,9 +2268,9 @@ ${plainSignaturePrefix}${finalSignatureText}`
                           type="button"
                           onClick={() => setReqModeFilter(mode)}
                           style={{
-                            padding: '2px 6px',
-                            borderRadius: 4,
-                            fontSize: 9.5,
+                            padding: '1.5px 5px',
+                            borderRadius: 3,
+                            fontSize: 8.5,
                             fontWeight: 600,
                             border: active ? '1px solid #2563EB' : '1px solid #CBD5E1',
                             backgroundColor: active ? '#EFF6FF' : '#FFFFFF',
@@ -2264,16 +2285,16 @@ ${plainSignaturePrefix}${finalSignatureText}`
                   </div>
                 </div>
 
-                {/* Excel-Style Structured Requisition Table */}
-                <div style={{ maxHeight: 330, overflowY: 'auto' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 10, textAlign: 'left' }}>
+                {/* Compact Excel-Style Structured Requisition Table */}
+                <div style={{ maxHeight: 225, overflowY: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 8.5, textAlign: 'left' }}>
                     <thead>
                       <tr style={{ backgroundColor: '#F1F5F9', position: 'sticky', top: 0, zIndex: 2 }}>
-                        <th style={{ padding: '4px 6px', border: '1px solid #CBD5E1', fontSize: 8.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 54 }}>Req #</th>
-                        <th style={{ padding: '4px 6px', border: '1px solid #CBD5E1', fontSize: 8.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>Role / Position Title</th>
-                        <th style={{ padding: '4px 6px', border: '1px solid #CBD5E1', fontSize: 8.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 98 }}>Location</th>
-                        <th style={{ padding: '4px 6px', border: '1px solid #CBD5E1', fontSize: 8.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 56, textAlign: 'center' }}>Mode</th>
-                        <th style={{ padding: '4px 6px', border: '1px solid #CBD5E1', fontSize: 8.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 64 }}>Deadline</th>
+                        <th style={{ padding: '2.5px 4px', border: '1px solid #CBD5E1', fontSize: 7.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 42 }}>Req #</th>
+                        <th style={{ padding: '2.5px 4px', border: '1px solid #CBD5E1', fontSize: 7.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>Role / Position Title</th>
+                        <th style={{ padding: '2.5px 4px', border: '1px solid #CBD5E1', fontSize: 7.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 76 }}>Location</th>
+                        <th style={{ padding: '2.5px 4px', border: '1px solid #CBD5E1', fontSize: 7.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 44, textAlign: 'center' }}>Mode</th>
+                        <th style={{ padding: '2.5px 4px', border: '1px solid #CBD5E1', fontSize: 7.5, fontWeight: 700, color: '#334155', textTransform: 'uppercase', width: 48 }}>Deadline</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2285,7 +2306,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                         if (rows.length === 0) {
                           return (
                             <tr>
-                              <td colSpan={5} style={{ padding: '12px 8px', textAlign: 'center', color: '#64748B', border: '1px solid #CBD5E1', fontSize: 10 }}>
+                              <td colSpan={5} style={{ padding: '10px 6px', textAlign: 'center', color: '#64748B', border: '1px solid #CBD5E1', fontSize: 9 }}>
                                 No active requisitions match your current search or mode filter.
                               </td>
                             </tr>
@@ -2313,24 +2334,24 @@ ${plainSignaturePrefix}${finalSignatureText}`
                               onMouseEnter={(e) => { if (!isSelectedRow) e.currentTarget.style.backgroundColor = '#F1F5F9' }}
                               onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = isSelectedRow ? '#EFF6FF' : (idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC') }}
                             >
-                              <td style={{ padding: '3.5px 6px', border: '1px solid #CBD5E1', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
+                              <td style={{ padding: '2px 4px', border: '1px solid #CBD5E1', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap', fontSize: 8.5 }}>
                                 #{j.id}
                               </td>
-                              <td style={{ padding: '3.5px 6px', border: '1px solid #CBD5E1', color: '#0F172A' }}>
-                                <div style={{ fontWeight: isSelectedRow ? 700 : 600, lineHeight: 1.2 }}>{j.title}</div>
+                              <td style={{ padding: '2px 4px', border: '1px solid #CBD5E1', color: '#0F172A' }}>
+                                <div style={{ fontWeight: isSelectedRow ? 700 : 600, fontSize: 8.5, lineHeight: 1.15 }}>{j.title}</div>
                                 {j.client && (
-                                  <div style={{ fontSize: 8.5, color: '#64748B', marginTop: 0.5, lineHeight: 1.1 }}>{j.client}</div>
+                                  <div style={{ fontSize: 7.5, color: '#64748B', marginTop: 0.5, lineHeight: 1.1 }}>{j.client}</div>
                                 )}
                               </td>
-                              <td style={{ padding: '3.5px 6px', border: '1px solid #CBD5E1', color: '#334155', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                              <td style={{ padding: '2px 4px', border: '1px solid #CBD5E1', color: '#334155', fontWeight: 500, whiteSpace: 'nowrap', fontSize: 8.5 }}>
                                 {meta.location}
                               </td>
-                              <td style={{ padding: '3.5px 6px', border: '1px solid #CBD5E1', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                              <td style={{ padding: '2px 4px', border: '1px solid #CBD5E1', textAlign: 'center', whiteSpace: 'nowrap' }}>
                                 <span style={{
                                   display: 'inline-block',
-                                  padding: '1px 5px',
+                                  padding: '0.5px 4px',
                                   borderRadius: 3,
-                                  fontSize: 9,
+                                  fontSize: 7.5,
                                   fontWeight: 700,
                                   backgroundColor: modeStyle.bg,
                                   color: modeStyle.color,
@@ -2339,7 +2360,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                                   {meta.workMode}
                                 </span>
                               </td>
-                              <td style={{ padding: '3.5px 6px', border: '1px solid #CBD5E1', color: '#0F172A', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                              <td style={{ padding: '2px 4px', border: '1px solid #CBD5E1', color: '#0F172A', fontWeight: 600, whiteSpace: 'nowrap', fontSize: 8.5 }}>
                                 {meta.deadline}
                               </td>
                             </tr>
@@ -4248,14 +4269,53 @@ ${plainSignaturePrefix}${finalSignatureText}`
               </button>
             </div>
 
+            {bulkOutreachRecipients.length > 0 && (
+              <div style={{ padding: '8px 20px', backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                  Sending Mailbox Mode:
+                </span>
+                <select
+                  value={bulkDeliveryChannel}
+                  onChange={(e) => setBulkDeliveryChannel(e.target.value)}
+                  disabled={isSendingEmail}
+                  style={{
+                    flex: 1,
+                    minWidth: 240,
+                    maxWidth: 460,
+                    padding: '4px 8px',
+                    borderRadius: 5,
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    color: '#0F172A',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <option value="auto">Auto: Your Email ({activeUserEmail}) first + SmartHire Relay backup (Recommended)</option>
+                  <option value="hostinger">SmartHire Relay (support@smarthireus.com — High Volume, Reply-To You)</option>
+                  <option value="personal">Your Yahoo Mailbox Only (1.1s pace — shows in Yahoo Sent; Yahoo caps burst)</option>
+                </select>
+              </div>
+            )}
+
             {bulkSendProgress && (
               <div style={{ padding: '9px 20px', backgroundColor: '#EFF6FF', borderBottom: '1px solid #DBEAFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <div style={{ flex: 1 }}>
                   <div style={{ fontSize: 12, fontWeight: 700, color: '#1E40AF', marginBottom: 4 }}>
                     {bulkSendProgress.done
-                      ? `Completed: ${bulkSendProgress.sent} delivered${bulkSendProgress.failed > 0 ? `, ${bulkSendProgress.failed} failed` : ''}${bulkSendProgress.cancelled ? ' (Stopped)' : ''}`
+                      ? `Completed: ${bulkSendProgress.sent} of ${bulkSendProgress.total} delivered${bulkSendProgress.failed > 0 ? `, ${bulkSendProgress.failed} failed` : ''}${bulkSendProgress.cancelled ? ' (Stopped)' : ''}`
                       : `Sending personalized outreach: ${bulkSendProgress.sent + bulkSendProgress.failed} / ${bulkSendProgress.total} (Delivered: ${bulkSendProgress.sent})`}
                   </div>
+                  {bulkSendProgress.channelCounts && Object.keys(bulkSendProgress.channelCounts).length > 0 && (
+                    <div style={{ fontSize: 11, color: '#334155', marginBottom: 5 }}>
+                      {Object.entries(bulkSendProgress.channelCounts).map(([ch, n]) => (
+                        <span key={ch} style={{ marginRight: 10 }}>
+                          <strong>{n}</strong> via {ch}{ch.includes('smarthireus.com') ? ' (SmartHire Relay)' : ' (Yahoo Sent)'}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div style={{ width: '100%', height: 5, backgroundColor: '#DBEAFE', borderRadius: 99, overflow: 'hidden' }}>
                     <div style={{
                       width: `${Math.min(100, Math.round(((bulkSendProgress.sent + bulkSendProgress.failed) / Math.max(1, bulkSendProgress.total)) * 100))}%`,
@@ -4412,7 +4472,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                     cursor: 'pointer'
                   }}
                 >
-                  {isSendingEmail ? 'Close' : 'Cancel'}
+                  {isSendingEmail ? 'Close' : (bulkSendProgress?.done ? 'Done' : 'Cancel')}
                 </button>
 
                 <button
