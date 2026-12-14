@@ -36,6 +36,10 @@ import {
 } from './monsterRecruiterEngine.js'
 import SmartHireMatchingEngine from './matching_engine.cjs'
 import {
+  evaluateCandidateLocationMatch,
+  evaluateBooleanQueryShared
+} from '../src/utils/sourcingSearchHelpers.js'
+import {
   loadBlogsFromDisk,
   saveBlogsToDisk,
   getAllBlogs,
@@ -14489,74 +14493,19 @@ If matching candidates were found, summarize why the top candidate fits the requ
 // GET /api/recruiter/email-streams
 // Strictly scoped to the logged-in recruiter (Indeed-style privacy) unless superadmin
 // ─── Fast Full-Text Candidate Resume & Location Search Endpoint ──────────────────
-const US_STATE_ABBR_TO_NAME_SERVER = {
-  al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california',
-  co: 'colorado', ct: 'connecticut', de: 'delaware', dc: 'district of columbia', fl: 'florida',
-  ga: 'georgia', hi: 'hawaii', id: 'idaho', il: 'illinois', in: 'indiana',
-  ia: 'iowa', ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine',
-  md: 'maryland', ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi',
-  mo: 'missouri', mt: 'montana', ne: 'nebraska', nv: 'nevada', nh: 'new hampshire',
-  nj: 'new jersey', nm: 'new mexico', ny: 'new york', nc: 'north carolina', nd: 'north dakota',
-  oh: 'ohio', ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania', ri: 'rhode island',
-  sc: 'south carolina', sd: 'south dakota', tn: 'tennessee', tx: 'texas', ut: 'utah',
-  vt: 'vermont', va: 'virginia', wa: 'washington', wv: 'west virginia', wi: 'wisconsin', wy: 'wyoming'
-};
-const US_STATE_NAME_TO_ABBR_SERVER = Object.fromEntries(
-  Object.entries(US_STATE_ABBR_TO_NAME_SERVER).map(([abbr, name]) => [name, abbr])
-);
-
-function escapeRegexServer(str) {
-  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function candidateMatchesLocationText(candOrText, rawQuery, options = {}) {
+  if (typeof candOrText === 'string') {
+    return evaluateCandidateLocationMatch({ resumeText: candOrText }, rawQuery, options).matches;
+  }
+  return evaluateCandidateLocationMatch(candOrText || {}, rawQuery, options).matches;
 }
 
-function candidateMatchesLocationText(fullLocHaystack, rawQuery) {
-  const q = String(rawQuery || '').toLowerCase().trim();
-  if (!q || q === 'any') return true;
-  if (/\bremote\b/i.test(q)) {
-    return /\bremote\b/i.test(fullLocHaystack);
-  }
-  const cleanStateParens = q.replace(/\(([a-z]{2})\)/gi, ', $1').replace(/\s+/g, ' ').trim();
-  const parts = cleanStateParens.split(',').map(p => p.trim()).filter(Boolean);
-  const tokensToTest = new Set();
-
-  for (const part of parts) {
-    if (US_STATE_ABBR_TO_NAME_SERVER[part]) {
-      tokensToTest.add({ type: 'abbr', val: part });
-      tokensToTest.add({ type: 'word', val: US_STATE_ABBR_TO_NAME_SERVER[part] });
-    } else if (US_STATE_NAME_TO_ABBR_SERVER[part]) {
-      tokensToTest.add({ type: 'word', val: part });
-      tokensToTest.add({ type: 'abbr', val: US_STATE_NAME_TO_ABBR_SERVER[part] });
-    } else if (part.length >= 2) {
-      tokensToTest.add({ type: 'word', val: part });
-    }
-  }
-
-  // If query is "city, state", require city OR state if comma separated? Prefer city+state match when both exist, fallback to city+expanded state
-  const cityPart = parts.length >= 2 ? parts[0] : '';
-  const statePart = parts.length >= 2 ? parts[1] : (parts.length === 1 ? parts[0] : '');
-
-  const testToken = (tok) => {
-    if (tok.type === 'abbr') {
-      const rx = new RegExp(`(?:^|[\\s,(/\\-])${escapeRegexServer(tok.val)}(?:$|[\\s,)/.\\-\\d])`, 'i');
-      return rx.test(fullLocHaystack);
-    }
-    const rx = new RegExp(`\\b${escapeRegexServer(tok.val)}\\b`, 'i');
-    return rx.test(fullLocHaystack);
-  };
-
-  if (cityPart && statePart) {
-    const cityMatches = testToken({ type: 'word', val: cityPart });
-    const stateAbbr = US_STATE_NAME_TO_ABBR_SERVER[statePart] || (US_STATE_ABBR_TO_NAME_SERVER[statePart] ? statePart : '');
-    const stateName = US_STATE_ABBR_TO_NAME_SERVER[statePart] || (US_STATE_NAME_TO_ABBR_SERVER[statePart] ? statePart : '');
-    const stateMatches = (stateAbbr && testToken({ type: 'abbr', val: stateAbbr })) ||
-                         (stateName && testToken({ type: 'word', val: stateName })) ||
-                         testToken({ type: 'word', val: statePart });
-    return cityMatches && stateMatches;
-  }
-
-  for (const tok of tokensToTest) {
-    if (testToken(tok)) return true;
-  }
+function isNoisyScrapedRole(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s || s === 'Senior Specialist' || s.includes('undefined')) return true;
+  if (/https?:\/\/|linkedin\.com|mailto:|@/i.test(s)) return true;
+  if (/^(?:linkedin|email|e-mail|phone|mobile|cell|contact|name|github|portfolio)\s*:/i.test(s)) return true;
+  if (/^[\d\s()+\-.]{7,}$/.test(s)) return true;
   return false;
 }
 
@@ -14564,7 +14513,6 @@ function cleanMojibakeAndEmailRoleText(raw = '') {
   let s = String(raw || '').trim();
   if (!s) return '';
   s = s
-    // Decode ISO-8859-1 / Windows-1252 mojibake of UTF-8 punctuation
     .replace(/\u00c3\u00a2\u00e2\u0082\u00ac[\u00e2\u0080\u0153\u0093\u0094\u201c\u201d\u2013\u2014]?/g, ' — ')
     .replace(/\u00e2[\u0080\u20ac][\u0093\u0094\u2013\u2014]/g, ' — ')
     .replace(/\u00e2[\u0080\u20ac][\u0098\u0099\u2018\u2019]/g, "'")
@@ -14579,10 +14527,8 @@ function cleanMojibakeAndEmailRoleText(raw = '') {
     .replace(/\bManag\s+er\b/gi, 'Manager')
     .replace(/\bSpecia\s+list\b/gi, 'Specialist')
     .replace(/\bConsult\s+ant\b/gi, 'Consultant')
-    // Strip email subject noise prefixes
     .replace(/^(?:(?:re|fw|fwd)\s*:\s*)+/i, '')
     .replace(/^(?:application\s+for|applying\s+for|resume\s+for|candidate\s+for|submission\s+for)\s+/i, '')
-    // Strip trailing truncated subject fragments after dash
     .replace(/\s*[—–\-]+\s*(?:Remote\s+)?(?:Contract\s+)?Opport(?:\.{1,3}|unity.*)?$/i, '')
     .replace(/\s*[—–\-]+\s*Position\s*$/i, '')
     .replace(/\.{3,}$/, '')
@@ -14590,15 +14536,6 @@ function cleanMojibakeAndEmailRoleText(raw = '') {
     .replace(/\s{2,}/g, ' ')
     .trim();
   return s;
-}
-
-function isNoisyScrapedRole(raw = '') {
-  const s = String(raw || '').trim();
-  if (!s || s === 'Senior Specialist' || s.includes('undefined')) return true;
-  if (/https?:\/\/|linkedin\.com|mailto:|@/i.test(s)) return true;
-  if (/^(?:linkedin|email|e-mail|phone|mobile|cell|contact|name|github|portfolio)\s*:/i.test(s)) return true;
-  if (/^[\d\s()+\-.]{7,}$/.test(s)) return true;
-  return false;
 }
 
 function sanitizeScrapedRole(rawRole, c = {}, cleanSkills = []) {
@@ -14621,119 +14558,32 @@ function sanitizeScrapedRole(rawRole, c = {}, cleanSkills = []) {
   return cleanSkills.length > 0 ? `${cleanSkills[0]} Specialist` : 'Software Engineer';
 }
 
-function buildStrictPhraseRegexServer(phrase = '') {
-  const cleaned = String(phrase || '')
-    .toLowerCase()
-    .replace(/\s*[-–—#:]\s*(?:req|requisition|id|no)?\s*\d+.*$/i, '')
-    .replace(/[^a-z0-9\s.#+-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return null;
-  const words = cleaned.split(' ').filter(Boolean);
-  if (words.length === 0) return null;
-  const wordPatterns = words.map(w => {
-    const esc = escapeRegexServer(w);
-    // Allow optional trailing 's' only on alphabetical words >= 4 chars (e.g. Analyst/Analysts, System/Systems)
-    if (/^[a-z]{4,}$/.test(w)) {
-      const stem = w.endsWith('s') ? escapeRegexServer(w.slice(0, -1)) : esc;
-      return `${stem}s?`;
-    }
-    return esc;
-  });
-  const joiner = wordPatterns.join('[\\s,/\\-]+');
-  return new RegExp(`(?:^|[^a-z0-9])${joiner}(?:$|[^a-z0-9])`, 'i');
-}
-
 function evaluateBooleanQueryServer(query, c) {
-  if (!query || !String(query).trim()) return true;
   if (!c) return false;
-
-  const candSkillsStr = Array.isArray(c.skills)
-    ? c.skills.join(' ')
-    : String(c.skills || '');
-  const resumeFull = String(c.resumeText || c.resume_text || c.documents?.resume?.resumeText || c.legalDocs?.resume?.resumeText || '');
-
-  const fullText = [
-    c.name,
-    isNoisyScrapedRole(c.role) ? '' : c.role,
-    c.extracted_profile?.role,
-    c.currentCompany,
-    candSkillsStr,
-    c.location,
-    c.currentLocation,
-    c.experience,
-    c.summary,
-    resumeFull
-  ].filter(Boolean).join(' ').toLowerCase();
-
-  let expr = String(query)
-    .replace(/\bAND\s+NOT\b/gi, ' && ! ')
-    .replace(/\bNOT\b/gi, ' && ! ')
-    .replace(/\bAND\b/gi, ' && ')
-    .replace(/\bOR\b/gi, ' || ')
-    .trim()
-    .replace(/^&&\s*/, '');
-
-  const termMap = new Map();
-  let termCounter = 0;
-
-  // 1. Strict contiguous quoted phrases "..."
-  expr = expr.replace(/"([^"]+)"/g, (_, term) => {
-    const key = `__T${termCounter++}__`;
-    const termClean = String(term || '').toLowerCase().trim();
-    const rx = buildStrictPhraseRegexServer(termClean);
-    const found = Boolean(
-      termClean && (
-        (rx && rx.test(fullText)) ||
-        (!rx && fullText.includes(termClean))
-      )
-    );
-    termMap.set(key, found);
-    return key;
-  });
-
-  // 2. Remaining bare keywords
-  expr = expr.replace(/([a-zA-Z0-9_.#+-]+)/g, (match) => {
-    if (match === '&&' || match === '||' || match.startsWith('__T')) return match;
-    const key = `__T${termCounter++}__`;
-    const termClean = match.toLowerCase().trim();
-    let found = false;
-    if (termClean) {
-      if (/^[a-z0-9]{1,8}$/.test(termClean)) {
-        found = new RegExp(`(?:^|[^a-z0-9])${escapeRegexServer(termClean)}(?:$|[^a-z0-9])`, 'i').test(fullText);
-      } else {
-        found = fullText.includes(termClean);
-      }
-    }
-    termMap.set(key, found);
-    return key;
-  });
-
-  if (termMap.size === 0) return true;
-  let evalExpr = expr;
-  for (const [key, val] of termMap.entries()) {
-    evalExpr = evalExpr.split(key).join(val ? ' true ' : ' false ');
-  }
-  const sanitized = evalExpr.replace(/[^truefalse&|!()\s]/g, '');
-  try {
-    const fn = new Function(`return Boolean(${sanitized});`);
-    return fn();
-  } catch (_) {
-    for (const val of termMap.values()) {
-      if (val) return true;
-    }
-    return false;
-  }
+  const sanitizedCandidate = {
+    ...c,
+    role: isNoisyScrapedRole(c.role) ? '' : c.role
+  };
+  return evaluateBooleanQueryShared(query, sanitizedCandidate);
 }
 
 app.get('/api/recruiter/search-resumes', (req, res) => {
-  const { location = '', skills = '', mustSkills = '', boolean: booleanQuery = '' } = req.query;
+  const {
+    location = '',
+    skills = '',
+    mustSkills = '',
+    boolean: booleanQuery = '',
+    stateWide = '',
+    includeRelocation = ''
+  } = req.query;
   const locQ = String(location || '').trim();
   const boolQ = String(booleanQuery || '').trim();
+  const useStateWide = stateWide === '1' || stateWide === 'true';
+  const useRelocation = includeRelocation === '1' || includeRelocation === 'true';
   const skillTokens = String(skills || '').toLowerCase().split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
   const mustTokens = String(mustSkills || '').toLowerCase().split(/[,|;]+/).map(s => s.trim()).filter(Boolean);
 
-  if (!locQ && !boolQ && skillTokens.length === 0 && mustTokens.length === 0) {
+  if (!locQ && !useRelocation && !boolQ && skillTokens.length === 0 && mustTokens.length === 0) {
     return res.json({ success: true, matchingIds: [], booleanIds: [], active: false });
   }
 
@@ -14750,18 +14600,16 @@ app.get('/api/recruiter/search-resumes', (req, res) => {
       booleanIds.push(cid);
     }
 
-    if (locQ || skillTokens.length > 0 || mustTokens.length > 0) {
+    if (locQ || useRelocation || skillTokens.length > 0 || mustTokens.length > 0) {
       const resumeFull = String(c.resumeText || c.resume_text || c.documents?.resume?.resumeText || c.legalDocs?.resume?.resumeText || '');
-      const locHaystack = [
-        c.location,
-        c.currentLocation,
-        c.summary,
-        resumeFull,
-        c.extracted_profile?.location
-      ].filter(Boolean).join(' ');
 
-      if (locQ && !candidateMatchesLocationText(locHaystack, locQ)) {
-        if (!(/\bremote\b/i.test(locQ) && c.relocation)) continue;
+      if (locQ || useRelocation) {
+        const locEval = evaluateCandidateLocationMatch(c, locQ, {
+          cachedResumeText: resumeFull,
+          stateWide: useStateWide,
+          includeRelocation: useRelocation
+        });
+        if (!locEval.matches) continue;
       }
 
       const fullHaystack = (

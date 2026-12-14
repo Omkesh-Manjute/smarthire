@@ -1,6 +1,16 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import JobDescriptionView from '../components/JobDescriptionView'
 import { parseJobDescriptionToAST, formatJobDescriptionText, scrubConfidentialClientInfo, computeDurationLabel } from '../utils/formatJobDescription'
+import {
+  US_LOCATION_SUGGESTIONS,
+  safeSkillLabelShared,
+  parseLocationQuery,
+  resolveJobStateInfo,
+  evaluateCandidateLocationMatch,
+  evaluateBooleanQueryShared,
+  extractCleanRoleTitles,
+  generateBooleanVariants
+} from '../utils/sourcingSearchHelpers'
 
 // Standard corporate SVG line icons adhering strictly to Rule 8 (Zero Unrequested Emojis)
 export const IconMonster = ({ size = 16, color = 'currentColor' }) => (
@@ -93,133 +103,15 @@ const IconZap = ({ size = 13, color = 'currentColor' }) => (
   </svg>
 )
 
-// Bulletproof helper to extract clean string label from any skill format (string, object with {id, name, required}, etc.)
-export const safeSkillLabel = (skill) => {
-  if (!skill) return ''
-  if (typeof skill === 'string') return skill.trim()
-  if (typeof skill === 'object') {
-    return (skill.name || skill.skill || skill.title || skill.label || skill.value || '').trim()
-  }
-  return String(skill).trim()
-}
+// Re-export shared skill/location/boolean helpers for backwards compatibility
+export const safeSkillLabel = safeSkillLabelShared
 
-// US States (50 States + DC) & Major US Metro Cities for Instant Location Autocomplete + Search Expansion
-const US_STATES_CATALOG = [
-  { abbr: 'AL', name: 'Alabama', cities: ['Birmingham, AL', 'Huntsville, AL', 'Montgomery, AL'] },
-  { abbr: 'AK', name: 'Alaska', cities: ['Anchorage, AK'] },
-  { abbr: 'AZ', name: 'Arizona', cities: ['Phoenix, AZ', 'Scottsdale, AZ', 'Tempe, AZ', 'Tucson, AZ', 'Chandler, AZ'] },
-  { abbr: 'AR', name: 'Arkansas', cities: ['Little Rock, AR', 'Bentonville, AR'] },
-  { abbr: 'CA', name: 'California', cities: ['San Francisco, CA', 'San Jose, CA', 'Los Angeles, CA', 'San Diego, CA', 'Sacramento, CA', 'Sunnyvale, CA', 'Irvine, CA', 'Fremont, CA'] },
-  { abbr: 'CO', name: 'Colorado', cities: ['Denver, CO', 'Boulder, CO', 'Colorado Springs, CO', 'Aurora, CO'] },
-  { abbr: 'CT', name: 'Connecticut', cities: ['Hartford, CT', 'Stamford, CT', 'New Haven, CT'] },
-  { abbr: 'DE', name: 'Delaware', cities: ['Wilmington, DE', 'Dover, DE', 'Newark, DE'] },
-  { abbr: 'DC', name: 'District of Columbia', cities: ['Washington, DC'] },
-  { abbr: 'FL', name: 'Florida', cities: ['Miami, FL', 'Tampa, FL', 'Orlando, FL', 'Jacksonville, FL', 'Tallahassee, FL', 'Fort Lauderdale, FL'] },
-  { abbr: 'GA', name: 'Georgia', cities: ['Atlanta, GA', 'Alpharetta, GA', 'Duluth, GA', 'Marietta, GA', 'Savannah, GA'] },
-  { abbr: 'HI', name: 'Hawaii', cities: ['Honolulu, HI'] },
-  { abbr: 'ID', name: 'Idaho', cities: ['Boise, ID'] },
-  { abbr: 'IL', name: 'Illinois', cities: ['Chicago, IL', 'Naperville, IL', 'Schaumburg, IL', 'Springfield, IL'] },
-  { abbr: 'IN', name: 'Indiana', cities: ['Indianapolis, IN', 'Fort Wayne, IN', 'Carmel, IN'] },
-  { abbr: 'IA', name: 'Iowa', cities: ['Des Moines, IA', 'Cedar Rapids, IA'] },
-  { abbr: 'KS', name: 'Kansas', cities: ['Overland Park, KS', 'Wichita, KS', 'Topeka, KS'] },
-  { abbr: 'KY', name: 'Kentucky', cities: ['Louisville, KY', 'Lexington, KY', 'Frankfort, KY'] },
-  { abbr: 'LA', name: 'Louisiana', cities: ['New Orleans, LA', 'Baton Rouge, LA'] },
-  { abbr: 'ME', name: 'Maine', cities: ['Portland, ME', 'Augusta, ME'] },
-  { abbr: 'MD', name: 'Maryland', cities: ['Baltimore, MD', 'Bethesda, MD', 'Columbia, MD', 'Rockville, MD', 'Annapolis, MD'] },
-  { abbr: 'MA', name: 'Massachusetts', cities: ['Boston, MA', 'Cambridge, MA', 'Waltham, MA', 'Worcester, MA'] },
-  { abbr: 'MI', name: 'Michigan', cities: ['Detroit, MI', 'Dearborn, MI', 'Ann Arbor, MI', 'Lansing, MI', 'Troy, MI'] },
-  { abbr: 'MN', name: 'Minnesota', cities: ['Minneapolis, MN', 'Saint Paul, MN', 'Bloomington, MN'] },
-  { abbr: 'MS', name: 'Mississippi', cities: ['Jackson, MS'] },
-  { abbr: 'MO', name: 'Missouri', cities: ['St. Louis, MO', 'Kansas City, MO', 'Jefferson City, MO'] },
-  { abbr: 'MT', name: 'Montana', cities: ['Helena, MT', 'Billings, MT'] },
-  { abbr: 'NE', name: 'Nebraska', cities: ['Omaha, NE', 'Lincoln, NE'] },
-  { abbr: 'NV', name: 'Nevada', cities: ['Las Vegas, NV', 'Reno, NV', 'Carson City, NV'] },
-  { abbr: 'NH', name: 'New Hampshire', cities: ['Manchester, NH', 'Concord, NH'] },
-  { abbr: 'NJ', name: 'New Jersey', cities: ['Jersey City, NJ', 'Newark, NJ', 'Edison, NJ', 'Iselin, NJ', 'Trenton, NJ', 'Princeton, NJ'] },
-  { abbr: 'NM', name: 'New Mexico', cities: ['Albuquerque, NM', 'Santa Fe, NM'] },
-  { abbr: 'NY', name: 'New York', cities: ['New York, NY', 'Albany, NY', 'Buffalo, NY', 'Rochester, NY', 'Brooklyn, NY'] },
-  { abbr: 'NC', name: 'North Carolina', cities: ['Raleigh, NC', 'Charlotte, NC', 'Durham, NC', 'Cary, NC', 'Greensboro, NC', 'Winston-Salem, NC', 'Morrisville, NC', 'Chapel Hill, NC'] },
-  { abbr: 'ND', name: 'North Dakota', cities: ['Fargo, ND', 'Bismarck, ND'] },
-  { abbr: 'OH', name: 'Ohio', cities: ['Columbus, OH', 'Cincinnati, OH', 'Cleveland, OH', 'Dublin, OH'] },
-  { abbr: 'OK', name: 'Oklahoma', cities: ['Oklahoma City, OK', 'Tulsa, OK'] },
-  { abbr: 'OR', name: 'Oregon', cities: ['Portland, OR', 'Salem, OR', 'Hillsboro, OR'] },
-  { abbr: 'PA', name: 'Pennsylvania', cities: ['Philadelphia, PA', 'Pittsburgh, PA', 'Harrisburg, PA', 'Malvern, PA'] },
-  { abbr: 'RI', name: 'Rhode Island', cities: ['Providence, RI'] },
-  { abbr: 'SC', name: 'South Carolina', cities: ['Columbia, SC', 'Charleston, SC', 'Greenville, SC', 'Cayce, SC'] },
-  { abbr: 'SD', name: 'South Dakota', cities: ['Sioux Falls, SD', 'Pierre, SD'] },
-  { abbr: 'TN', name: 'Tennessee', cities: ['Nashville, TN', 'Memphis, TN', 'Knoxville, TN', 'Chattanooga, TN'] },
-  { abbr: 'TX', name: 'Texas', cities: ['Dallas, TX', 'Austin, TX', 'Houston, TX', 'Irving, TX', 'Plano, TX', 'San Antonio, TX', 'Frisco, TX'] },
-  { abbr: 'UT', name: 'Utah', cities: ['Salt Lake City, UT', 'Lehi, UT', 'Provo, UT'] },
-  { abbr: 'VT', name: 'Vermont', cities: ['Burlington, VT', 'Montpelier, VT'] },
-  { abbr: 'VA', name: 'Virginia', cities: ['Richmond, VA', 'Reston, VA', 'Herndon, VA', 'Arlington, VA', 'McLean, VA', 'Ashburn, VA', 'Virginia Beach, VA'] },
-  { abbr: 'WA', name: 'Washington', cities: ['Seattle, WA', 'Bellevue, WA', 'Redmond, WA', 'Olympia, WA'] },
-  { abbr: 'WV', name: 'West Virginia', cities: ['Charleston, WV'] },
-  { abbr: 'WI', name: 'Wisconsin', cities: ['Madison, WI', 'Milwaukee, WI', 'Green Bay, WI'] },
-  { abbr: 'WY', name: 'Wyoming', cities: ['Cheyenne, WY'] }
-]
-
-const US_ABBR_TO_STATE = Object.fromEntries(US_STATES_CATALOG.map(s => [s.abbr.toLowerCase(), s.name.toLowerCase()]))
-const US_STATE_TO_ABBR = Object.fromEntries(US_STATES_CATALOG.map(s => [s.name.toLowerCase(), s.abbr.toLowerCase()]))
-
-const US_LOCATION_SUGGESTIONS = [
-  { label: 'Remote (US)', value: 'Remote', kind: 'Work Mode' },
-  ...US_STATES_CATALOG.flatMap(st => [
-    { label: `${st.name} (${st.abbr})`, value: `${st.name} (${st.abbr})`, abbr: st.abbr, stateName: st.name, kind: 'State' },
-    ...st.cities.map(city => ({ label: city, value: city, abbr: st.abbr, stateName: st.name, kind: 'City' }))
-  ])
-]
-
-function escapeRegexClient(str) {
-  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function matchesLocationFilter(cand, rawQuery, cachedResumeText) {
-  const q = String(rawQuery || '').toLowerCase().trim()
-  if (!q || q === 'any') return true
-
-  const haystack = [
-    cand.location,
-    cand.currentRole,
-    cand.company,
-    cand.summary,
-    cand.resumeSnippet,
-    cand.resumeText,
-    cachedResumeText
-  ].filter(Boolean).join(' ')
-
-  if (/\bremote\b/i.test(q)) {
-    return /\bremote\b/i.test(haystack) || Boolean(cand.relocation)
-  }
-
-  const normalizedQ = q.replace(/\(([a-z]{2})\)/gi, ', $1').replace(/\s+/g, ' ').trim()
-  const parts = normalizedQ.split(',').map(p => p.trim()).filter(Boolean)
-
-  const testWord = (word) => new RegExp(`\\b${escapeRegexClient(word)}\\b`, 'i').test(haystack)
-  const testAbbr = (abbr) => new RegExp(`(?:^|[\\s,(/\\-])${escapeRegexClient(abbr)}(?:$|[\\s,)/.\\-\\d])`, 'i').test(haystack)
-
-  if (parts.length >= 2) {
-    const cityPart = parts[0]
-    const statePart = parts[1]
-    const stateAbbr = US_STATE_TO_ABBR[statePart] || (US_ABBR_TO_STATE[statePart] ? statePart : '')
-    const stateName = US_ABBR_TO_STATE[statePart] || (US_STATE_TO_ABBR[statePart] ? statePart : '')
-    const cityOk = testWord(cityPart)
-    const stateOk = (stateAbbr && testAbbr(stateAbbr)) || (stateName && testWord(stateName)) || testWord(statePart)
-    // Match strict "City + State" when both typed, or exact "North Carolina (NC)" / "North Carolina" when user clicked state suggestion
-    if (cityPart === stateName || US_STATE_TO_ABBR[cityPart] === stateAbbr) {
-      return stateOk
-    }
-    return cityOk && stateOk
-  }
-
-  const single = parts[0] || ''
-  if (!single) return true
-  if (US_ABBR_TO_STATE[single]) {
-    return testAbbr(single) || testWord(US_ABBR_TO_STATE[single])
-  }
-  if (US_STATE_TO_ABBR[single]) {
-    return testWord(single) || testAbbr(US_STATE_TO_ABBR[single])
-  }
-  return single.length >= 2 && testWord(single)
+function matchesLocationFilter(cand, rawQuery, cachedResumeText, stateWide = false, includeRelocation = false) {
+  return evaluateCandidateLocationMatch(cand, rawQuery, {
+    cachedResumeText,
+    stateWide,
+    includeRelocation
+  }).matches
 }
 
 // Check if a requisition is genuinely Open and Active (Filters out closed, cancelled, filled, expired, banked, on-hold jobs)
@@ -293,203 +185,8 @@ function sanitizeCandidateTitle(rawTitle = '', resumeSrc = '', cleanSkills = [])
   return cleanSkills.length > 0 ? `${cleanSkills[0]} Specialist` : 'Technical Specialist'
 }
 
-function buildStrictPhraseRegexClient(phrase = '') {
-  const cleaned = String(phrase || '')
-    .toLowerCase()
-    .replace(/\s*[-–—#:]\s*(?:req|requisition|id|no)?\s*\d+.*$/i, '')
-    .replace(/[^a-z0-9\s.#+-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  if (!cleaned) return null
-  const words = cleaned.split(' ').filter(Boolean)
-  if (words.length === 0) return null
-  const wordPatterns = words.map(w => {
-    const esc = escapeRegexClient(w)
-    if (/^[a-z]{4,}$/.test(w)) {
-      const stem = w.endsWith('s') ? escapeRegexClient(w.slice(0, -1)) : esc
-      return `${stem}s?`
-    }
-    return esc
-  })
-  const joiner = wordPatterns.join('[\\s,/\\-]+')
-  return new RegExp(`(?:^|[^a-z0-9])${joiner}(?:$|[^a-z0-9])`, 'i')
-}
-
-// Enterprise-Grade Boolean Search Evaluator (Strict contiguous quoted phrases + AND, OR, NOT, Parentheses)
-export function evaluateBooleanQuery(query, cand) {
-  if (!query || !query.trim()) return true
-  if (!cand) return false
-
-  const candSkillsStr = Array.isArray(cand.skills)
-    ? cand.skills.map(safeSkillLabel).join(' ')
-    : String(cand.skills || '')
-
-  const fullText = [
-    cand.name,
-    cand.title,
-    cand.role,
-    cand.currentRole,
-    cand.previousRole,
-    candSkillsStr,
-    cand.location,
-    cand.experience,
-    cand.summary,
-    cand.resumeSnippet,
-    cand.resumeText,
-    cand.company
-  ].filter(Boolean).join(' ').toLowerCase()
-
-  // Normalize boolean operators
-  let expr = query
-    .replace(/\bAND\s+NOT\b/gi, ' && ! ')
-    .replace(/\bNOT\b/gi, ' && ! ')
-    .replace(/\bAND\b/gi, ' && ')
-    .replace(/\bOR\b/gi, ' || ')
-    .trim()
-
-  expr = expr.replace(/^&&\s*/, '')
-
-  const termMap = new Map()
-  let termCounter = 0
-
-  // 1. Strict contiguous quoted phrases: "..." (NEVER matches unrelated scattered words)
-  expr = expr.replace(/"([^"]+)"/g, (match, term) => {
-    const key = `__T${termCounter++}__`
-    const termClean = term.toLowerCase().trim()
-    const rx = buildStrictPhraseRegexClient(termClean)
-    const found = Boolean(
-      termClean.length > 0 && (
-        (rx && rx.test(fullText)) ||
-        (!rx && fullText.includes(termClean))
-      )
-    )
-
-    termMap.set(key, found)
-    return key
-  })
-
-  // 2. Remaining bare keywords (avoiding operators)
-  expr = expr.replace(/([a-zA-Z0-9_.#+-]+)/g, (match) => {
-    if (match === '&&' || match === '||' || match.startsWith('__T')) return match
-    const key = `__T${termCounter++}__`
-    const termClean = match.toLowerCase().trim()
-    let found = false
-    if (termClean.length > 0) {
-      if (/^[a-z0-9]{1,8}$/.test(termClean)) {
-        found = new RegExp(`(?:^|[^a-z0-9])${escapeRegexClient(termClean)}(?:$|[^a-z0-9])`, 'i').test(fullText)
-      } else {
-        found = fullText.includes(termClean)
-      }
-    }
-    termMap.set(key, found)
-    return key
-  })
-
-  // If no searchable terms were found (e.g. user only typed operators), do not filter out candidates
-  if (termMap.size === 0) return true
-
-  // 3. Substitute evaluated boolean values
-  let evalExpr = expr
-  for (const [key, val] of termMap.entries()) {
-    evalExpr = evalExpr.split(key).join(val ? ' true ' : ' false ')
-  }
-
-  // 4. Sanitize to strictly allowed JS boolean symbols
-  const sanitized = evalExpr.replace(/[^truefalse&|!()\s]/g, '')
-
-  try {
-    const fn = new Function(`return Boolean(${sanitized});`)
-    return fn()
-  } catch (e) {
-    // Graceful syntax fallback (e.g. user currently typing unbalanced parenthesis)
-    for (const val of termMap.values()) {
-      if (val) return true
-    }
-    return false
-  }
-}
-
-// Clean noisy requisition titles (e.g. "#159325 — IT Security Specialist Systems Administrator - 494 (DHS - OIT)")
-export function extractCleanRoleTitles(rawTitle) {
-  if (!rawTitle) return ['Specialist']
-  
-  // 1. Remove bracketed / parenthesized metadata like (DHS ...), (CAI), [Contract], (Req#123)
-  let clean = rawTitle.replace(/\s*\(.*?\)/g, '').replace(/\s*\[.*?\]/g, '').trim()
-  
-  // 2. Remove leading requisition IDs like "#159325 — ", "Req 123: "
-  clean = clean.replace(/^[#\d\s–—-]+\s*[—–-]\s*/g, '').replace(/^[#\d\s–—:]+/g, '').trim()
-  
-  // 3. Remove trailing requisition numbers or tracking codes like "- 494", "#159325", "Req-999"
-  clean = clean.replace(/\s*[-–—|#:]\s*(req|requisition|id|no)?\s*\d+.*$/i, '').trim()
-  
-  // 4. Remove common work-type postfixes like "- Contract", "- Full Time", "- Remote", "| Hybrid"
-  clean = clean.replace(/\s*[-–—|]\s*(contract|c2c|w2|remote|hybrid|onsite|full\s*time|part\s*time|urgent|open).*$/i, '').trim()
-  
-  clean = clean.trim() || rawTitle.trim()
-
-  // 5. Split compound/multiple roles if present (e.g. "Security Specialist Systems Administrator")
-  const slashParts = clean.split(/[/|,]+/).map(s => s.trim()).filter(Boolean)
-  if (slashParts.length > 1) {
-    return slashParts
-  }
-
-  const compoundMatch = clean.match(/^(.*?Specialist|.*?Architect|.*?Lead|.*?Engineer|.*?Developer)\s+(Systems\s+Administrator|Administrator|Manager|Analyst|Consultant.*)$/i)
-  if (compoundMatch) {
-    return [compoundMatch[1].trim(), compoundMatch[2].trim()]
-  }
-
-  return [clean]
-}
-
-// Generate 3 High-Precision Boolean Search Queries dynamically
-export function generateBooleanVariants(rawRoleTitle, mustHaveSkills = [], altTitles = [], location = 'Columbia, SC') {
-  const roleTitles = extractCleanRoleTitles(rawRoleTitle)
-  const primaryTitle = roleTitles[0] || 'Specialist'
-  const allRoleTerms = Array.from(new Set([...roleTitles, ...(altTitles || [])])).filter(Boolean)
-
-  const skills = (mustHaveSkills || []).map(safeSkillLabel).filter(Boolean)
-  const top2Skills = skills.slice(0, 2)
-
-  const locParts = (location || '').split(',').map(s => s.trim())
-  const city = locParts[0] || 'Columbia'
-  const state = locParts[1] || 'SC'
-
-  // Variant 1: Core Focus (Role OR Alternative Roles) AND (Skill 1 OR Skill 2)
-  const roleClause = allRoleTerms.map(t => `"${t}"`).join(' OR ')
-  const skillClause1 = top2Skills.length > 0 ? ` AND (${top2Skills.map(s => `"${s}"`).join(' OR ')})` : ''
-  const query1 = `(${roleClause})${skillClause1}`
-
-  // Variant 2: Broad Synonyms & Methodologies
-  const expandedSkills = skills.slice(0, 4)
-  const broadSkillsClause = expandedSkills.length > 0 
-    ? ` AND (${expandedSkills.map(s => `"${s}"`).join(' OR ')} OR "Agile" OR "Enterprise")`
-    : ` AND ("Agile" OR "Enterprise")`
-  const query2 = `(${roleClause})${broadSkillsClause}`
-
-  // Variant 3: Strict Local / State Proximity
-  const query3 = `(${roleClause}) AND ("${city}" OR "${state}" OR "State" OR "Remote")` + (top2Skills.length > 0 ? ` AND ("${top2Skills[0]}")` : '')
-
-  return [
-    {
-      id: 'variant_1',
-      name: 'Variant 1: Core Technical Focus',
-      description: 'Exact role title combined with primary required skills',
-      query: query1
-    },
-    {
-      id: 'variant_2',
-      name: 'Variant 2: Broad Synonyms & Methodologies',
-      description: 'Expands role synonyms, agile methodologies, and tooling',
-      query: query2
-    },
-    {
-      id: 'variant_3',
-      name: 'Variant 3: Public Sector & State Proximity',
-      description: 'Matches local geography, state agency, and core tech',
-      query: query3
-    }
-  ]
-}
+export const evaluateBooleanQuery = evaluateBooleanQueryShared
+export { extractCleanRoleTitles, generateBooleanVariants }
 
 function formatShortDeadline(raw = '') {
   let s = String(raw || '').trim()
@@ -760,6 +457,7 @@ export default function MonsterSourcingModule({
   const [filterExpRange, setFilterExpRange] = useState('all') // 'all' | '1-3' | '4-7' | '8-10' | '11+'
   const [filterLocation, setFilterLocation] = useState('')
   const [filterRadius, setFilterRadius] = useState('30 miles')
+  const [filterStateWide, setFilterStateWide] = useState(false)
   const [filterRelocation, setFilterRelocation] = useState(false)
   const [filterSource, setFilterSource] = useState('all') // all, careers_portal, mobile_app, email_inbox, monster_search, vendor_bench, manual_entry
   const [filterVisa, setFilterVisa] = useState('all')
@@ -916,7 +614,10 @@ export default function MonsterSourcingModule({
     return activeRequisitions.find(j => String(j.id) === String(selectedJobId)) || null
   }, [selectedJobId, activeRequisitions])
 
-  // ─── 7. Handle Requisition Selection (Generates Boolean Variants & Resets Restrictive Locks)
+  const currentJobStateInfo = useMemo(() => resolveJobStateInfo(currentJob), [currentJob])
+  const parsedFilterLocation = useMemo(() => parseLocationQuery(filterLocation), [filterLocation])
+
+  // ─── 7. Handle Requisition Selection (Generates Broad Boolean Variants & Resets Restrictive Locks)
   const handleSelectRequisition = useCallback((job) => {
     if (!job) return
     const jobIdStr = String(job.id || job.jobId || job.reqId || '').replace(/^J-/, '').trim()
@@ -925,6 +626,7 @@ export default function MonsterSourcingModule({
     // Keep sidebar filters clear on Req switch so sidebar controls remain clean and user-driven
     setFilterTitle('')
     setFilterLocation('')
+    setFilterStateWide(false)
     setFilterSkills('')
     setFilterMustSkills('')
 
@@ -932,12 +634,13 @@ export default function MonsterSourcingModule({
       .map(safeSkillLabel)
       .filter(Boolean)
 
-    // Generate 3 Boolean search query variants from requisition
+    // Generate 3 Broad-first Boolean search query variants from requisition
     const variants = generateBooleanVariants(
       job.title,
       cleanSkillsList,
       [],
-      job.location || 'Remote'
+      job.location || 'Remote',
+      job.rawDescription || job.fullDescription || job.description || ''
     )
     setActiveBooleanVariants(variants)
     if (variants.length > 0) {
@@ -948,6 +651,31 @@ export default function MonsterSourcingModule({
     setToastMessage(`Active Req #${jobIdStr} selected`)
     setTimeout(() => setToastMessage(null), 2500)
   }, [])
+
+  const handleApplyStateAndRelocation = useCallback(() => {
+    if (parsedFilterLocation.stateAbbr) {
+      const targetDisplay = US_LOCATION_SUGGESTIONS.find(
+        item => item.kind === 'State' && item.abbr.toLowerCase() === parsedFilterLocation.stateAbbr
+      )?.value || filterLocation
+      setFilterLocation(targetDisplay)
+      setFilterStateWide(true)
+      setFilterRelocation(true)
+      setToastMessage(`State + Relocation active: ${targetDisplay}`)
+      setTimeout(() => setToastMessage(null), 2500)
+      return
+    }
+    if (currentJobStateInfo.stateDisplay) {
+      setFilterLocation(currentJobStateInfo.stateDisplay)
+      setFilterStateWide(true)
+      setFilterRelocation(true)
+      setToastMessage(`State + Relocation active: ${currentJobStateInfo.stateDisplay}`)
+      setTimeout(() => setToastMessage(null), 2500)
+      return
+    }
+    setFilterRelocation(true)
+    setToastMessage('Open to Relocation filter enabled')
+    setTimeout(() => setToastMessage(null), 2500)
+  }, [parsedFilterLocation, filterLocation, currentJobStateInfo])
 
   // Auto-select newest active requisition once requisitions load or if selection was stale
   useEffect(() => {
@@ -1077,6 +805,7 @@ export default function MonsterSourcingModule({
             previousRole: 'Senior Contributor',
             summary: c.summary || '',
             relocation: c.relocation ?? c.openToRelocation ?? false,
+            relocationExplicit: c.relocation ?? c.openToRelocation ?? c.willingToRelocate ?? null,
             resumeSnippet: c.resumeSnippet || '',
             resumeFileUrl: c.resumeFileUrl || c.resume_file || c.file?.local_path || c.documents?.resume?.storageUrl || '',
             attachmentName: c.attachmentName || c.resumeFileName || c.file?.original_name || c.documents?.resume?.fileName || '',
@@ -1091,13 +820,13 @@ export default function MonsterSourcingModule({
     return list
   }, [allCandidatesPool])
 
-  // Server-backed full-text resume search for Location, Skills, AND Strict Boolean Query
+  // Server-backed full-text resume search for Location (State + Relocation), Skills, AND Boolean Query
   useEffect(() => {
     const loc = filterLocation.trim()
     const sk = filterSkills.trim()
     const msk = filterMustSkills.trim()
     const boolQ = (useBooleanFilter && activeBooleanQuery.trim()) ? activeBooleanQuery.trim() : ''
-    if (loc.length < 2 && sk.length < 2 && msk.length < 2 && boolQ.length < 2) {
+    if (loc.length < 2 && !filterRelocation && sk.length < 2 && msk.length < 2 && boolQ.length < 2) {
       setServerResumeMatchIds(null)
       setServerBooleanMatchIds(null)
       return
@@ -1107,6 +836,8 @@ export default function MonsterSourcingModule({
       try {
         const params = new URLSearchParams()
         if (loc) params.set('location', loc)
+        if (filterStateWide) params.set('stateWide', '1')
+        if (filterRelocation) params.set('includeRelocation', '1')
         if (sk) params.set('skills', sk)
         if (msk) params.set('mustSkills', msk)
         if (boolQ) params.set('boolean', boolQ)
@@ -1114,7 +845,7 @@ export default function MonsterSourcingModule({
         if (!res.ok) return
         const data = await res.json()
         if (!cancelled && data && data.success) {
-          if (loc || sk || msk) {
+          if (loc || filterRelocation || sk || msk) {
             setServerResumeMatchIds(Array.isArray(data.matchingIds) ? new Set(data.matchingIds.map(String)) : new Set())
           } else {
             setServerResumeMatchIds(null)
@@ -1131,7 +862,7 @@ export default function MonsterSourcingModule({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [filterLocation, filterSkills, filterMustSkills, useBooleanFilter, activeBooleanQuery])
+  }, [filterLocation, filterStateWide, filterRelocation, filterSkills, filterMustSkills, useBooleanFilter, activeBooleanQuery])
 
   // Instant US City & State Autocomplete Suggestions
   const locationSuggestions = useMemo(() => {
@@ -1231,16 +962,11 @@ export default function MonsterSourcingModule({
         if (filterExpRange === '11+' && expNum < 11) return false
       }
 
-      // 7. Location Filter (City/State/Abbr expansion across profile + full resumes)
-      if (filterLocation.trim()) {
-        const clientMatchesLoc = matchesLocationFilter(c, filterLocation, resumeCache[c.id])
+      // 7 & 8. Location + State-Wide + Open to Relocation Filter
+      if (filterLocation.trim() || filterRelocation) {
+        const clientMatchesLoc = matchesLocationFilter(c, filterLocation, resumeCache[c.id], filterStateWide, filterRelocation)
         const serverMatchesLoc = serverResumeMatchIds && serverResumeMatchIds.has(String(c.id))
         if (!clientMatchesLoc && !serverMatchesLoc) return false
-      }
-
-      // 8. Willing to Relocate
-      if (filterRelocation && /no|none|never/i.test(String(c.relocation || ''))) {
-        return false
       }
 
       // 9. Source / Channel Filter
@@ -1298,6 +1024,7 @@ export default function MonsterSourcingModule({
     filterExcludeSkills,
     filterExpRange,
     filterLocation,
+    filterStateWide,
     filterRelocation,
     filterSource,
     filterVisa,
@@ -1335,9 +1062,39 @@ export default function MonsterSourcingModule({
         matchScore += 18
       }
 
+      // Location Tier Priority & Badge (Local > In-State > Open to Relocate > Remote / US)
+      let _locationTier = 'all'
+      let _locationBadge = ''
+      if (filterLocation.trim() || filterRelocation) {
+        const locEval = evaluateCandidateLocationMatch(enrichedCand, filterLocation, {
+          cachedResumeText: resumeCache[c.id],
+          stateWide: filterStateWide,
+          includeRelocation: filterRelocation
+        })
+        _locationTier = locEval.tier
+        _locationBadge = locEval.label
+        if (_locationTier === 'local') matchScore += 14
+        else if (_locationTier === 'state') matchScore += 11
+        else if (_locationTier === 'relocation') matchScore += 7
+        else if (_locationTier === 'remote_us') matchScore += 3
+      } else if (currentJobStateInfo.stateAbbr) {
+        const reqLocEval = evaluateCandidateLocationMatch(enrichedCand, currentJobStateInfo.stateDisplay, {
+          cachedResumeText: resumeCache[c.id],
+          stateWide: true,
+          includeRelocation: false
+        })
+        if (reqLocEval.matches) {
+          _locationTier = reqLocEval.tier
+          _locationBadge = reqLocEval.label
+          matchScore += 8
+        }
+      }
+
       return {
         ...c,
         _matchesBoolean: Boolean(matchedBoolClient || matchedBoolServer),
+        _locationTier,
+        _locationBadge,
         matchScore: Math.min(99, Math.max(55, matchScore))
       }
     }).filter(c => {
@@ -1346,7 +1103,7 @@ export default function MonsterSourcingModule({
       }
       return true
     }).sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
-  }, [sidebarFilteredPool, useBooleanFilter, activeBooleanQuery, filterTitle, filterSkills, resumeCache, serverBooleanMatchIds])
+  }, [sidebarFilteredPool, useBooleanFilter, activeBooleanQuery, filterTitle, filterSkills, filterLocation, filterStateWide, filterRelocation, currentJobStateInfo, resumeCache, serverBooleanMatchIds])
 
   // Strictly respect Boolean queries: NEVER silently dump unrelated roles (e.g. Data Engineers on a BA search)
   const displayCandidates = useMemo(() => {
@@ -1385,6 +1142,7 @@ export default function MonsterSourcingModule({
     filterExcludeSkills,
     filterExpRange,
     filterLocation,
+    filterStateWide,
     filterRelocation,
     filterSource,
     filterVisa,
@@ -2456,6 +2214,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
               {activeBooleanVariants.map((v, idx) => {
                 const isSelected = selectedVariantId === v.id
+                const label = v.shortLabel || `V${idx + 1}`
                 return (
                   <button
                     key={v.id}
@@ -2469,11 +2228,12 @@ ${plainSignaturePrefix}${finalSignatureText}`
                       padding: '2px 7px',
                       fontSize: 11,
                       fontWeight: isSelected ? 700 : 500,
-                      cursor: 'pointer'
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
                     }}
-                    title={v.query}
+                    title={`${v.name || label}: ${v.query}`}
                   >
-                    V{idx + 1}
+                    {label}
                   </button>
                 )
               })}
@@ -2765,15 +2525,110 @@ ${plainSignaturePrefix}${finalSignatureText}`
                   </div>
                 )}
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#475569', cursor: 'pointer' }}>
+              {parsedFilterLocation.city && parsedFilterLocation.stateAbbr && (
+                <div style={{ display: 'flex', gap: 4, marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => setFilterStateWide(false)}
+                    style={{
+                      flex: 1,
+                      padding: '3px 6px',
+                      fontSize: 10.5,
+                      fontWeight: !filterStateWide ? 700 : 500,
+                      color: !filterStateWide ? '#1D4ED8' : '#64748B',
+                      backgroundColor: !filterStateWide ? '#EFF6FF' : '#F8FAFC',
+                      border: `1px solid ${!filterStateWide ? '#93C5FD' : '#E2E8F0'}`,
+                      borderRadius: 4,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    City Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFilterStateWide(true)}
+                    style={{
+                      flex: 1,
+                      padding: '3px 6px',
+                      fontSize: 10.5,
+                      fontWeight: filterStateWide ? 700 : 500,
+                      color: filterStateWide ? '#1D4ED8' : '#64748B',
+                      backgroundColor: filterStateWide ? '#EFF6FF' : '#F8FAFC',
+                      border: `1px solid ${filterStateWide ? '#93C5FD' : '#E2E8F0'}`,
+                      borderRadius: 4,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Entire State ({parsedFilterLocation.stateAbbr.toUpperCase()})
+                  </button>
+                </div>
+              )}
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#334155', fontWeight: filterRelocation ? 600 : 400, cursor: 'pointer', marginBottom: 6 }}>
                 <input
                   type="checkbox"
                   checked={filterRelocation}
                   onChange={(e) => setFilterRelocation(e.target.checked)}
                   style={{ accentColor: '#2563EB', cursor: 'pointer' }}
                 />
-                <span>Open to Relocation</span>
+                <span>Include Open to Relocation</span>
               </label>
+
+              {/* Quick 1-Click State + Relocation Presets from Active Requisition */}
+              {(currentJobStateInfo.stateAbbr || parsedFilterLocation.stateAbbr) && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {(() => {
+                    const targetAbbr = (parsedFilterLocation.stateAbbr || currentJobStateInfo.stateAbbr || '').toUpperCase()
+                    const targetDisplay = US_LOCATION_SUGGESTIONS.find(
+                      item => item.kind === 'State' && item.abbr.toLowerCase() === targetAbbr.toLowerCase()
+                    )?.value || currentJobStateInfo.stateDisplay
+                    const isStateOnlyActive = filterLocation === targetDisplay && !filterRelocation
+                    const isStatePlusRelocActive = filterLocation === targetDisplay && filterRelocation
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFilterLocation(targetDisplay)
+                            setFilterStateWide(true)
+                            setFilterRelocation(false)
+                          }}
+                          style={{
+                            padding: '3px 7px',
+                            borderRadius: 4,
+                            fontSize: 10.5,
+                            fontWeight: isStateOnlyActive ? 700 : 600,
+                            border: `1px solid ${isStateOnlyActive ? '#2563EB' : '#CBD5E1'}`,
+                            backgroundColor: isStateOnlyActive ? '#EFF6FF' : '#F8FAFC',
+                            color: isStateOnlyActive ? '#1D4ED8' : '#334155',
+                            cursor: 'pointer'
+                          }}
+                          title={`Search all of ${targetDisplay}`}
+                        >
+                          State: {targetAbbr}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleApplyStateAndRelocation}
+                          style={{
+                            padding: '3px 7px',
+                            borderRadius: 4,
+                            fontSize: 10.5,
+                            fontWeight: isStatePlusRelocActive ? 700 : 600,
+                            border: `1px solid ${isStatePlusRelocActive ? '#2563EB' : '#BFDBFE'}`,
+                            backgroundColor: isStatePlusRelocActive ? '#2563EB' : '#EFF6FF',
+                            color: isStatePlusRelocActive ? '#FFFFFF' : '#1D4ED8',
+                            cursor: 'pointer'
+                          }}
+                          title={`Show ${targetAbbr} in-state candidates first, plus Open to Relocation & Remote US`}
+                        >
+                          {targetAbbr} + Relocation
+                        </button>
+                      </>
+                    )
+                  })()}
+                </div>
+              )}
             </div>
 
             {/* Experience Level */}
@@ -2945,6 +2800,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                   setFilterExcludeSkills('')
                   setFilterExpRange('all')
                   setFilterLocation('')
+                  setFilterStateWide(false)
                   setFilterRelocation(false)
                   setFilterSource('all')
                   setFilterVisa('all')
@@ -3050,37 +2906,118 @@ ${plainSignaturePrefix}${finalSignatureText}`
             </button>
           </div>
 
-          {/* Broadened match hint banner */}
-          {filteredCandidates.length === 0 && displayCandidates.length > 0 && (
-            <div style={{ padding: '6px 12px', backgroundColor: '#EFF6FF', borderBottom: '1px solid #DBEAFE', fontSize: 11, color: '#1E40AF' }}>
-              Showing closest matches for Req #{selectedJobId}
+          {/* Low / Narrow Results Quick Expansion Strip */}
+          {displayCandidates.length > 0 && displayCandidates.length < 5 && (
+            <div style={{ padding: '7px 10px', backgroundColor: '#EFF6FF', borderBottom: '1px solid #DBEAFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: '#1E40AF' }}>
+                Only {displayCandidates.length} match{displayCandidates.length === 1 ? '' : 'es'} — expand reach:
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                {activeBooleanVariants[0] && selectedVariantId !== activeBooleanVariants[0].id && (
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchVariant(activeBooleanVariants[0])}
+                    style={{ padding: '2px 7px', fontSize: 10.5, fontWeight: 700, borderRadius: 4, border: '1px solid #93C5FD', backgroundColor: '#FFFFFF', color: '#1D4ED8', cursor: 'pointer' }}
+                  >
+                    Broad Boolean
+                  </button>
+                )}
+                {(currentJobStateInfo.stateAbbr || parsedFilterLocation.stateAbbr) && !filterRelocation && (
+                  <button
+                    type="button"
+                    onClick={handleApplyStateAndRelocation}
+                    style={{ padding: '2px 7px', fontSize: 10.5, fontWeight: 700, borderRadius: 4, border: '1px solid #93C5FD', backgroundColor: '#FFFFFF', color: '#1D4ED8', cursor: 'pointer' }}
+                  >
+                    Try State + Reloc
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
           {/* Candidates Scrollable List */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '10px', display: 'flex', flexDirection: 'column', gap: 8 }}>
             {displayCandidates.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '40px 16px', color: '#64748B' }}>
+              <div style={{ textAlign: 'center', padding: '36px 16px', color: '#64748B' }}>
                 <div style={{ fontSize: 13.5, fontWeight: 600, color: '#0F172A', marginBottom: 4 }}>No exact matches found</div>
-                <div style={{ fontSize: 12, marginBottom: 12 }}>Try simplifying your Boolean terms (e.g. switch OR keywords) or adjusting sidebar filters.</div>
-                {useBooleanFilter && activeBooleanQuery.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => setUseBooleanFilter(false)}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: 5,
-                      border: '1px solid #BFDBFE',
-                      backgroundColor: '#EFF6FF',
-                      color: '#1D4ED8',
-                      fontSize: 12,
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Turn Off Boolean Filter ({sidebarFilteredPool.length} candidates in pool)
-                  </button>
-                )}
+                <div style={{ fontSize: 12, marginBottom: 12 }}>Try Broad Boolean, expand to State + Relocation, or adjust sidebar filters.</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'center' }}>
+                  {activeBooleanVariants[0] && selectedVariantId !== activeBooleanVariants[0].id && (
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchVariant(activeBooleanVariants[0])}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 5,
+                        border: '1px solid #BFDBFE',
+                        backgroundColor: '#EFF6FF',
+                        color: '#1D4ED8',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Switch to Broad Boolean
+                    </button>
+                  )}
+                  {(currentJobStateInfo.stateAbbr || parsedFilterLocation.stateAbbr) && (!filterRelocation || !filterStateWide) && (
+                    <button
+                      type="button"
+                      onClick={handleApplyStateAndRelocation}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 5,
+                        border: '1px solid #BFDBFE',
+                        backgroundColor: '#EFF6FF',
+                        color: '#1D4ED8',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Try State + Relocation
+                    </button>
+                  )}
+                  {filterLocation.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFilterLocation('')
+                        setFilterStateWide(false)
+                      }}
+                      style={{
+                        padding: '5px 11px',
+                        borderRadius: 5,
+                        border: '1px solid #CBD5E1',
+                        backgroundColor: '#FFFFFF',
+                        color: '#334155',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Clear Location Filter
+                    </button>
+                  )}
+                  {useBooleanFilter && activeBooleanQuery.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setUseBooleanFilter(false)}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: 5,
+                        border: '1px solid #BFDBFE',
+                        backgroundColor: '#EFF6FF',
+                        color: '#1D4ED8',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Turn Off Boolean Filter ({sidebarFilteredPool.length} candidates in pool)
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <>
@@ -3150,9 +3087,31 @@ ${plainSignaturePrefix}${finalSignatureText}`
                         {cand.location ? ` · ${cand.location}` : ''}
                       </div>
 
-                      {/* Row 3: Compact Source + Top 2 Skills */}
+                      {/* Row 3: Compact Source + Location Tier Pill + Top 2 Skills */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                         {renderSourceBadge(cand.sourceCategory, cand.source)}
+                        {cand._locationBadge && (
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              padding: '1.5px 5.5px',
+                              borderRadius: 3,
+                              backgroundColor: (cand._locationTier === 'local' || cand._locationTier === 'state')
+                                ? '#ECFDF5'
+                                : (cand._locationTier === 'relocation' ? '#EFF6FF' : '#F1F5F9'),
+                              color: (cand._locationTier === 'local' || cand._locationTier === 'state')
+                                ? '#047857'
+                                : (cand._locationTier === 'relocation' ? '#1D4ED8' : '#475569'),
+                              border: `1px solid ${(cand._locationTier === 'local' || cand._locationTier === 'state')
+                                ? '#A7F3D0'
+                                : (cand._locationTier === 'relocation' ? '#BFDBFE' : '#CBD5E1')}`,
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            {cand._locationBadge}
+                          </span>
+                        )}
                         {cand.skills && cand.skills.slice(0, 2).map((s, idx) => (
                           <span
                             key={idx}

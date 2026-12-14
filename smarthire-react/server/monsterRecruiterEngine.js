@@ -16,6 +16,8 @@ import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { generateBooleanVariants } from '../src/utils/sourcingSearchHelpers.js';
+export { generateBooleanVariants };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -557,54 +559,7 @@ export function detectInterviewMode(jdText) {
   };
 }
 
-/**
- * Generates 3 distinct, high-precision Boolean Search Query Variants
- */
-export function generateBooleanVariants(cleanRoleTitle, mustHaveSkills = [], altTitles = [], location = 'Columbia, SC') {
-  const primaryTitle = cleanRoleTitle || 'Specialist';
-  const skills = (mustHaveSkills || []).filter(Boolean);
-  const top2Skills = skills.slice(0, 2);
-  const altTitleClause = altTitles && altTitles.length > 0 ? ` OR "${altTitles[0]}"` : '';
-
-  const locParts = (location || '').split(',').map(s => s.trim());
-  const city = locParts[0] || 'Columbia';
-  const state = locParts[1] || 'SC';
-
-  // Variant 1: Core Focus (Exact Title & Must-Have Skills)
-  const skillClause1 = top2Skills.length > 0 ? ` AND (${top2Skills.map(s => `"${s}"`).join(' OR ')})` : '';
-  const query1 = `("${primaryTitle}"${altTitleClause})${skillClause1}`;
-
-  // Variant 2: Broad Synonyms & Methodologies
-  const expandedSkills = skills.slice(0, 4);
-  const skillClause2 = expandedSkills.length > 0 
-    ? ` AND (${expandedSkills.map(s => `"${s}"`).join(' OR ')} OR "Agile" OR "Enterprise")`
-    : ` AND ("Agile" OR "Enterprise")`;
-  const query2 = `("${primaryTitle}"${altTitles.map(t => ` OR "${t}"`).join('')})${skillClause2}`;
-
-  // Variant 3: Strict Local / State Proximity
-  const query3 = `("${primaryTitle}") AND ("${city}" OR "${state}" OR "State")` + (top2Skills.length > 0 ? ` AND ("${top2Skills[0]}")` : '');
-
-  return [
-    {
-      id: 'variant_1',
-      name: 'Variant 1: Core Technical Focus',
-      description: 'Exact role title combined with primary required skills',
-      query: query1
-    },
-    {
-      id: 'variant_2',
-      name: 'Variant 2: Broad Synonyms & Methodologies',
-      description: 'Expands role synonyms, agile methodologies, and tooling',
-      query: query2
-    },
-    {
-      id: 'variant_3',
-      name: 'Variant 3: Local & State Enterprise Scope',
-      description: 'Focuses on regional proximity and state/enterprise background',
-      query: query3
-    }
-  ];
-}
+// Boolean variant generator imported & re-exported from ../src/utils/sourcingSearchHelpers.js
 
 /**
  * Parses raw Job Description into structured requirements and Monster Boolean query
@@ -744,7 +699,7 @@ Return ONLY valid JSON with this exact schema (no markdown formatting, no code b
             }
           });
 
-          const variants = generateBooleanVariants(cleanRoleTitle, parsed.must_have_skills || [], parsed.alternative_titles || [], parsed.primary_location || 'Columbia, SC');
+          const variants = generateBooleanVariants(cleanRoleTitle, parsed.must_have_skills || [], parsed.alternative_titles || [], parsed.primary_location || 'Columbia, SC', jdText);
           parsed.boolean_variants = variants;
           parsed.monster_boolean_query = variants[0].query;
           return parsed;
@@ -778,7 +733,7 @@ Return ONLY valid JSON with this exact schema (no markdown formatting, no code b
     ? allExtractedSkills.slice(5, 8)
     : (altTitles.length > 0 ? altTitles : ['Agile', 'Documentation', 'Problem Solving']);
 
-  const variants = generateBooleanVariants(cleanRoleTitle, mustHave, altTitles, 'Columbia, SC');
+  const variants = generateBooleanVariants(cleanRoleTitle, mustHave, altTitles, 'Columbia, SC', jdText);
 
   return {
     success: true,
