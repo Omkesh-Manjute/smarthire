@@ -490,9 +490,14 @@ export default function MonsterSourcingModule({
   const [serverResumeMatchIds, setServerResumeMatchIds] = useState(null)
   const [serverBooleanMatchIds, setServerBooleanMatchIds] = useState(null)
 
-  // ─── 5. In-App Outreach Email Modal State ──────────────────────────────────
+  // ─── 5. In-App Outreach Email Modal State (Single & Bulk 1-Click) ──────────
   const [showEmailModal, setShowEmailModal] = useState(false)
   const [outreachCandidate, setOutreachCandidate] = useState(null)
+  const [bulkOutreachRecipients, setBulkOutreachRecipients] = useState([])
+  const [selectedEmailIds, setSelectedEmailIds] = useState(new Set())
+  const [emailedCandidateIds, setEmailedCandidateIds] = useState(new Set())
+  const [bulkSendProgress, setBulkSendProgress] = useState(null)
+  const bulkSendCancelRef = useRef(false)
   const [outreachSubject, setOutreachSubject] = useState('')
   const [outreachEmailBody, setOutreachEmailBody] = useState('')
   const [outreachEmailHtml, setOutreachEmailHtml] = useState('')
@@ -504,7 +509,7 @@ export default function MonsterSourcingModule({
     if (showEmailModal && emailEditorRef.current) {
       emailEditorRef.current.innerHTML = outreachEmailHtml || ''
     }
-  }, [showEmailModal, outreachCandidate])
+  }, [showEmailModal, outreachCandidate, bulkOutreachRecipients.length])
 
   // ─── 6. UI Feedback & Interactions ─────────────────────────────────────────
   const [pushedIds, setPushedIds] = useState(new Set())
@@ -637,6 +642,7 @@ export default function MonsterSourcingModule({
     setFilterStateWide(false)
     setFilterSkills('')
     setFilterMustSkills('')
+    setSelectedEmailIds(new Set())
 
     const cleanSkillsList = (Array.isArray(job.skills) ? job.skills : [])
       .map(safeSkillLabel)
@@ -756,32 +762,32 @@ export default function MonsterSourcingModule({
         const exists = list.some(x => String(x.id) === String(c.id) || (email && x.email?.toLowerCase() === email))
         if (!exists) {
           const rawSrc = `${c.sourceCategory || ''} ${c.source || ''} ${c.origin || ''} ${c.appliedFrom || ''}`.toLowerCase()
-          let resolvedSource = 'Job Site Portal'
+          let resolvedSource = 'Job Site'
           let resolvedCategory = 'careers_portal'
 
           if (c.sourceCategory === 'monster_search' || rawSrc.includes('monster')) {
-            resolvedSource = 'Monster Sourcing'
+            resolvedSource = 'Monster'
             resolvedCategory = 'monster_search'
           } else if (c.sourceCategory === 'dice_search' || rawSrc.includes('dice')) {
-            resolvedSource = 'Dice Sourcing'
+            resolvedSource = 'Dice'
             resolvedCategory = 'dice_search'
           } else if (c.sourceCategory === 'extension_sourced' || rawSrc.includes('extension') || rawSrc.includes('direct sourcing')) {
-            resolvedSource = 'Monster Sourcing'
+            resolvedSource = 'Monster'
             resolvedCategory = 'monster_search'
           } else if (c.sourceCategory === 'vendor_bench' || rawSrc.includes('bench') || rawSrc.includes('vendor') || rawSrc.includes('hotlist')) {
-            resolvedSource = 'Vendor Bench'
+            resolvedSource = 'Bench'
             resolvedCategory = 'vendor_bench'
           } else if (c.sourceCategory === 'careers_portal' || rawSrc.includes('career') || rawSrc.includes('job site')) {
-            resolvedSource = 'Job Site Portal'
+            resolvedSource = 'Job Site'
             resolvedCategory = 'careers_portal'
           } else if (c.sourceCategory === 'email_inbox' || c.sourceCategory === 'email_spam' || rawSrc.includes('spam') || rawSrc.includes('inbox') || rawSrc.includes('email') || rawSrc.includes('yahoo')) {
-            resolvedSource = 'Inbound Email'
+            resolvedSource = 'Email'
             resolvedCategory = 'email_inbox'
           } else if (c.sourceCategory === 'manual_entry' || rawSrc.includes('manual')) {
-            resolvedSource = 'Manual Entry'
+            resolvedSource = 'Manual'
             resolvedCategory = 'manual_entry'
           } else if (c.sourceCategory === 'mobile_app' || rawSrc.includes('mobile')) {
-            resolvedSource = 'Mobile App'
+            resolvedSource = 'Mobile'
             resolvedCategory = 'mobile_app'
           }
 
@@ -1140,6 +1146,51 @@ export default function MonsterSourcingModule({
     return filteredCandidates
   }, [filteredCandidates])
 
+  const isValidCandidateEmail = useCallback((email) => {
+    const clean = String(email || '').trim()
+    return Boolean(clean && clean !== '—' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean))
+  }, [])
+
+  const emailableDisplayCandidates = useMemo(() => {
+    const seen = new Set()
+    const list = []
+    for (const c of displayCandidates) {
+      if (!isValidCandidateEmail(c?.email)) continue
+      const em = String(c.email).trim().toLowerCase()
+      if (seen.has(em)) continue
+      seen.add(em)
+      list.push(c)
+    }
+    return list
+  }, [displayCandidates, isValidCandidateEmail])
+
+  const selectedEmailableCandidates = useMemo(() => {
+    return emailableDisplayCandidates.filter(c => selectedEmailIds.has(c.id))
+  }, [emailableDisplayCandidates, selectedEmailIds])
+
+  const allEmailableSelected = useMemo(() => {
+    return emailableDisplayCandidates.length > 0 && selectedEmailableCandidates.length === emailableDisplayCandidates.length
+  }, [emailableDisplayCandidates, selectedEmailableCandidates])
+
+  const toggleCandidateSelect = useCallback((candId, e) => {
+    if (e) e.stopPropagation()
+    setSelectedEmailIds(prev => {
+      const next = new Set(prev)
+      if (next.has(candId)) next.delete(candId)
+      else next.add(candId)
+      return next
+    })
+  }, [])
+
+  const toggleSelectAllEmailable = useCallback(() => {
+    setSelectedEmailIds(prev => {
+      if (emailableDisplayCandidates.length > 0 && emailableDisplayCandidates.every(c => prev.has(c.id))) {
+        return new Set()
+      }
+      return new Set(emailableDisplayCandidates.map(c => c.id))
+    })
+  }, [emailableDisplayCandidates])
+
   // Active Selected Candidate
   const selectedCandidate = useMemo(() => {
     if (!displayCandidates || displayCandidates.length === 0) return null
@@ -1493,12 +1544,9 @@ export default function MonsterSourcingModule({
     return () => { cancelled = true }
   }, [activeUserEmail])
 
-  // ─── 11. Open Dedicated In-App Direct Outreach Email Modal with Rich Formatted JD ──
-  const handleOpenEmailModal = async (cand, overrideJob = null) => {
-    if (!cand) return
-    const targetJob = overrideJob || currentJob
-    setOutreachCandidate(cand)
-    const rawTitle = targetJob?.title || cand.title || 'Technical Specialist'
+  // ─── 11. Shared Outreach Email Draft Builder + Single & Bulk Modal Openers ──
+  const buildOutreachDraft = async ({ recipientName = 'Candidate', targetJob = currentJob }) => {
+    const rawTitle = targetJob?.title || outreachCandidate?.title || 'Technical Specialist'
     const targetTitle = String(rawTitle).trim()
     // Prefer rawDescription when available so AST parses cleanly from original source without double overview blocks
     const rawSourceText = targetJob?.rawDescription || targetJob?.description || targetJob?.fullDescription || ''
@@ -1544,16 +1592,11 @@ export default function MonsterSourcingModule({
     const scrub = (txt = '') => scrubConfidentialClientInfo(txt, targetJob || {})
     const scrubbedTitle = scrub(targetTitle)
     const hasModeInTitle = new RegExp(`\\b${resolvedWorkMode}\\b`, 'i').test(scrubbedTitle)
-    setOutreachSubject(
-      `Immediate Opportunity: ${scrubbedTitle}${hasModeInTitle ? '' : ` (${resolvedWorkMode}${resolvedLocation ? ` - ${resolvedLocation}` : ''})`}`
-    )
+    const subject = `Immediate Opportunity: ${scrubbedTitle}${hasModeInTitle ? '' : ` (${resolvedWorkMode}${resolvedLocation ? ` - ${resolvedLocation}` : ''})`}`
 
-    // Compute real Duration strictly from JD start/end dates or explicit duration (never invent)
     const durationVal = ast?.specifications?.find(s => /^duration$/i.test(s.label))?.value ||
       computeDurationLabel(ast?.meta?.startDate || targetJob?.startDate, ast?.meta?.endDate || targetJob?.endDate, targetJob?.duration)
 
-    // Strictly build top Summary Box with ONLY candidate-safe highlights: Title, Duration, Location, Work Mode, Interview Type
-    // ZERO Client / Agency Name, ZERO Rate, ZERO Requisition ID, ZERO Submission Deadline
     const boxRows = [
       { label: 'Position Title', value: scrubbedTitle },
       ...(durationVal ? [{ label: 'Duration', value: durationVal }] : []),
@@ -1591,7 +1634,6 @@ export default function MonsterSourcingModule({
       return false
     }
 
-    // Build Signature (exact saved recruiter signature from Settings / email_configs.json)
     const recName = effectiveDisplayName || String(currentUser?.name || '').trim() || 'Omkesh Manjute'
     const fallbackSignature = `Best regards,\n${recName}\n${activeUserEmail}`
     const finalSignatureText = effectiveSignature || fallbackSignature
@@ -1612,7 +1654,6 @@ export default function MonsterSourcingModule({
       return `<div style="margin-top:18px; padding-top:12px; border-top:1px solid #E2E8F0; font-size:13px;">${prefixLine}${bodyLines}</div>`
     }
 
-    // Plain-text version (bordered Position Overview box + real structured JD only)
     const formatPlainList = (items = []) => items.map((item, idx) =>
       isEmailSubheadingLine(item) ? `${idx > 0 ? '\n' : ''}${item}` : `• ${item}`
     ).join('\n')
@@ -1639,7 +1680,7 @@ export default function MonsterSourcingModule({
       ? ''
       : 'Best regards,\n'
 
-    const draftedBody = `Hi ${cand.name},
+    const draftedBody = `Hi ${recipientName},
 
 I hope this email finds you well.
 
@@ -1653,7 +1694,6 @@ Looking forward to hearing from you.
 
 ${plainSignaturePrefix}${finalSignatureText}`
 
-    // Format bold keywords/lead-ins cleanly inside HTML email without inventing words
     const formatEmailLineHtml = (rawStr = '') => {
       const esc = escapeHtml(rawStr.trim())
       const colonIdx = esc.indexOf(':')
@@ -1677,7 +1717,6 @@ ${plainSignaturePrefix}${finalSignatureText}`
       return `<ul style="margin:0 0 14px 0; padding-left:20px;">${liHtml}</ul>`
     }
 
-    // Split long summary paragraphs cleanly so Gmail/Outlook renders readable spacing
     const summaryParagraphsHtml = cleanSummaryText
       ? cleanSummaryText
           .replace(/\s+(?=(?:KNOWLEDGE,\s*SKILLS\s+AND\s+ABILITIES(?:\s*\/\s*COMPETENCIES)?|REQUIRED\s+QUALIFICATIONS(?:\s*&\s*SKILLS)?|PREFERRED\s+QUALIFICATIONS|CORE\s+RESPONSIBILITIES|PROJECT\s+OVERVIEW)\s*:?)/g, '\n\n')
@@ -1693,7 +1732,6 @@ ${plainSignaturePrefix}${finalSignatureText}`
           .join('')
       : ''
 
-    // Crisp Executive Top Summary Box (Title, Duration, Location, Work Mode — Zero Rate/ReqId/Deadline/Client)
     const summaryBoxHtml = boxRows.length > 0 ? `
   <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:separate; border-spacing:0; background-color:#F8FAFC; border:1px solid #CBD5E1; border-left:4px solid #2563EB; border-radius:8px; margin:14px 0 18px 0;">
     <tbody>
@@ -1719,7 +1757,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
     const headingStyle = 'font-size:13px; font-weight:700; color:#0F172A; margin:18px 0 8px 0; padding-bottom:4px; border-bottom:1px solid #E2E8F0; text-transform:uppercase; letter-spacing:0.04em;'
 
     const draftedHtml = `<div style="font-family:'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; font-size:13.5px; line-height:1.7; color:#1E293B;">
-  <p style="margin:0 0 10px 0;">Hi <strong>${escapeHtml(cand.name)}</strong>,</p>
+  <p style="margin:0 0 10px 0;">Hi <strong>${escapeHtml(recipientName)}</strong>,</p>
   <p style="margin:0 0 10px 0;">I hope this email finds you well.</p>
   <p style="margin:0 0 12px 0;">I wanted to reach out regarding an immediate <strong>${escapeHtml(resolvedWorkMode)}</strong> opening for a <strong>${escapeHtml(scrubbedTitle)}</strong> role${resolvedLocation ? ` in <strong>${escapeHtml(resolvedLocation)}</strong>` : ''} that aligns closely with your background.</p>
   ${summaryBoxHtml}
@@ -1732,6 +1770,21 @@ ${plainSignaturePrefix}${finalSignatureText}`
   ${formatSignatureHtml(finalSignatureText)}
 </div>`
 
+    return { subject, draftedBody, draftedHtml }
+  }
+
+  const handleOpenEmailModal = async (cand, overrideJob = null) => {
+    if (!cand) return
+    const targetJob = overrideJob || currentJob || { title: cand.title || 'Technical Specialist' }
+    setBulkOutreachRecipients([])
+    setBulkSendProgress(null)
+    setOutreachCandidate(cand)
+
+    const { subject, draftedBody, draftedHtml } = await buildOutreachDraft({
+      recipientName: cand.name,
+      targetJob
+    })
+    setOutreachSubject(subject)
     setOutreachEmailBody(draftedBody)
     setOutreachEmailHtml(draftedHtml)
     setShowEmailModal(true)
@@ -1742,11 +1795,141 @@ ${plainSignaturePrefix}${finalSignatureText}`
     }, 0)
   }
 
-  // Send Direct Outreach Email Handler (In-App Dispatch)
+  const handleOpenBulkEmailModal = async (overrideList = null) => {
+    const rawPool = Array.isArray(overrideList)
+      ? overrideList
+      : (selectedEmailableCandidates.length > 0 ? selectedEmailableCandidates : emailableDisplayCandidates)
+    const recipients = rawPool.filter(c => isValidCandidateEmail(c?.email))
+    if (recipients.length === 0) {
+      setToastMessage('No candidates with valid email addresses selected.')
+      setTimeout(() => setToastMessage(null), 2500)
+      return
+    }
+    if (selectedEmailIds.size === 0) {
+      setSelectedEmailIds(new Set(recipients.map(c => c.id)))
+    }
+    setBulkOutreachRecipients(recipients)
+    setBulkSendProgress(null)
+    bulkSendCancelRef.current = false
+    setOutreachCandidate(recipients[0])
+
+    const targetJob = currentJob || { title: recipients[0]?.title || 'Technical Specialist' }
+    const { subject, draftedBody, draftedHtml } = await buildOutreachDraft({
+      recipientName: '{{CANDIDATE_NAME}}',
+      targetJob
+    })
+    setOutreachSubject(subject)
+    setOutreachEmailBody(draftedBody)
+    setOutreachEmailHtml(draftedHtml)
+    setShowEmailModal(true)
+    setTimeout(() => {
+      if (emailEditorRef.current) {
+        emailEditorRef.current.innerHTML = draftedHtml
+      }
+    }, 0)
+  }
+
+  // Send Direct Outreach Email Handler (Supports Both Single & Chunked Bulk Dispatch)
   const handleSendOutreachEmail = async () => {
     const latestText = emailEditorRef.current ? emailEditorRef.current.innerText : outreachEmailBody
     const latestHtml = emailEditorRef.current ? emailEditorRef.current.innerHTML : outreachEmailHtml
-    if (!outreachCandidate || (!latestText && !latestHtml)) return
+    if (!latestText && !latestHtml) return
+
+    // Bulk multi-candidate dispatch in safe chunks of 10
+    if (bulkOutreachRecipients.length > 0) {
+      const recipientsToSend = bulkOutreachRecipients.filter(r => isValidCandidateEmail(r?.email))
+      if (recipientsToSend.length === 0) return
+
+      setIsSendingEmail(true)
+      bulkSendCancelRef.current = false
+      const chunkSize = 10
+      let totalSent = 0
+      let totalFailed = 0
+      let lastError = ''
+      setBulkSendProgress({ total: recipientsToSend.length, sent: 0, failed: 0, done: false, cancelled: false })
+
+      try {
+        for (let i = 0; i < recipientsToSend.length; i += chunkSize) {
+          if (bulkSendCancelRef.current) {
+            setBulkSendProgress(prev => prev ? { ...prev, done: true, cancelled: true } : prev)
+            break
+          }
+          const chunk = recipientsToSend.slice(i, i + chunkSize).map(c => ({
+            id: c.id,
+            name: c.name || 'Candidate',
+            email: String(c.email).trim()
+          }))
+
+          const res = await fetch('/api/recruiter/monster/send-bulk-outreach', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-recruiter-email': activeUserEmail
+            },
+            body: JSON.stringify({
+              recipients: chunk,
+              subject: outreachSubject,
+              emailBody: latestText,
+              emailHtml: latestHtml,
+              fromEmail: activeUserEmail
+            })
+          })
+
+          const data = await res.json().catch(() => ({}))
+          const sentNow = Number(data?.sentCount || 0)
+          const failedNow = Number(data?.failedCount || (sentNow === 0 ? chunk.length : 0))
+          totalSent += sentNow
+          totalFailed += failedNow
+          if (!data?.success && data?.error) lastError = data.error
+
+          if (Array.isArray(data?.deliveredIds) && data.deliveredIds.length > 0) {
+            setEmailedCandidateIds(prev => {
+              const next = new Set(prev)
+              data.deliveredIds.forEach(id => next.add(id))
+              return next
+            })
+          }
+
+          setBulkSendProgress({
+            total: recipientsToSend.length,
+            sent: totalSent,
+            failed: totalFailed,
+            done: i + chunkSize >= recipientsToSend.length,
+            cancelled: false
+          })
+        }
+
+        if (!bulkSendCancelRef.current) {
+          setBulkSendProgress({
+            total: recipientsToSend.length,
+            sent: totalSent,
+            failed: totalFailed,
+            done: true,
+            cancelled: false
+          })
+          setToastMessage(
+            totalSent > 0
+              ? `Bulk outreach delivered to ${totalSent} of ${recipientsToSend.length} candidates${totalFailed > 0 ? ` (${totalFailed} failed)` : ''}.`
+              : (lastError || 'Bulk SMTP delivery failed. Check Settings -> Email Configuration.')
+          )
+          if (totalSent > 0 && totalFailed === 0) {
+            setSelectedEmailIds(new Set())
+            setTimeout(() => setShowEmailModal(false), 900)
+          }
+        } else {
+          setToastMessage(`Bulk send stopped (${totalSent} delivered before cancel).`)
+        }
+      } catch (err) {
+        setToastMessage('Server error during bulk email dispatch.')
+      } finally {
+        setIsSendingEmail(false)
+        setTimeout(() => setToastMessage(null), 4500)
+      }
+      return
+    }
+
+    // Single candidate dispatch
+    if (!outreachCandidate) return
     setIsSendingEmail(true)
     try {
       const res = await fetch('/api/recruiter/monster/send-outreach', {
@@ -1767,6 +1950,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
 
       const data = await res.json()
       if (data && data.success) {
+        setEmailedCandidateIds(prev => new Set(prev).add(outreachCandidate.id))
         setToastMessage(data.message || `Outreach email delivered to ${outreachCandidate.name} (${outreachCandidate.email}).`)
         setShowEmailModal(false)
       } else {
@@ -1780,44 +1964,53 @@ ${plainSignaturePrefix}${finalSignatureText}`
     }
   }
 
-  // Render Source Badge helper
+  // Render Source Badge helper (short, unobtrusive corporate tags)
   const renderSourceBadge = (sourceCategory, sourceLabel) => {
     let bg = '#F1F5F9'
     let color = '#475569'
     let border = '#CBD5E1'
+    let displayLabel = 'ATS'
 
     if (sourceCategory === 'careers_portal' || sourceLabel?.includes('Job Site')) {
       bg = '#ECFDF5'
       color = '#047857'
       border = '#A7F3D0'
+      displayLabel = 'Job Site'
     } else if (sourceCategory === 'mobile_app' || sourceLabel?.includes('Mobile')) {
       bg = '#EEF2FF'
       color = '#4338CA'
       border = '#C7D2FE'
+      displayLabel = 'Mobile'
     } else if (sourceCategory === 'email_inbox' || sourceLabel?.includes('Email')) {
       bg = '#FFFBEB'
       color = '#B45309'
       border = '#FDE68A'
+      displayLabel = 'Email'
     } else if (sourceCategory === 'monster_search' || sourceLabel?.includes('Monster')) {
       bg = '#F5F3FF'
       color = '#6D28D9'
       border = '#DDD6FE'
+      displayLabel = 'Monster'
     } else if (sourceCategory === 'dice_search' || sourceLabel?.includes('Dice')) {
       bg = '#ECFEFF'
       color = '#0E7490'
       border = '#A5F3FC'
+      displayLabel = 'Dice'
     } else if (sourceCategory === 'vendor_bench' || sourceLabel?.includes('Bench')) {
       bg = '#FFF7ED'
       color = '#C2410C'
       border = '#FED7AA'
+      displayLabel = 'Bench'
+    } else if (sourceCategory === 'manual_entry' || sourceLabel?.includes('Manual')) {
+      displayLabel = 'Manual'
     }
 
     return (
       <span style={{
-        fontSize: 10.5,
+        fontSize: 9.5,
         fontWeight: 700,
-        padding: '2px 7px',
-        borderRadius: 4,
+        padding: '1.5px 6px',
+        borderRadius: 3,
         backgroundColor: bg,
         color: color,
         border: `1px solid ${border}`,
@@ -1825,9 +2018,10 @@ ${plainSignaturePrefix}${finalSignatureText}`
         alignItems: 'center',
         gap: 3,
         letterSpacing: '0.02em',
-        textTransform: 'uppercase'
+        textTransform: 'uppercase',
+        whiteSpace: 'nowrap'
       }}>
-        {sourceLabel || 'ATS Database'}
+        {displayLabel}
       </span>
     )
   }
@@ -2936,6 +3130,87 @@ ${plainSignaturePrefix}${finalSignatureText}`
             </button>
           </div>
 
+          {/* Compact Multi-Select & 1-Click Bulk Email Bar */}
+          {displayCandidates.length > 0 && (
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '6px 10px',
+              backgroundColor: selectedEmailableCandidates.length > 0 ? '#EFF6FF' : '#F8FAFC',
+              borderBottom: '1px solid #E2E8F0',
+              flexShrink: 0
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#334155', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                  <input
+                    type="checkbox"
+                    checked={allEmailableSelected}
+                    disabled={emailableDisplayCandidates.length === 0}
+                    onChange={toggleSelectAllEmailable}
+                    style={{ width: 13, height: 13, accentColor: '#2563EB', cursor: 'pointer', margin: 0 }}
+                    title="Select or deselect all candidates with email"
+                  />
+                  <span>
+                    {selectedEmailableCandidates.length > 0
+                      ? `${selectedEmailableCandidates.length} Selected`
+                      : `Select All (${emailableDisplayCandidates.length})`}
+                  </span>
+                </label>
+                {selectedEmailIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedEmailIds(new Set())}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: '#64748B',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={emailableDisplayCandidates.length === 0}
+                onClick={() => handleOpenBulkEmailModal()}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '4px 9px',
+                  borderRadius: 5,
+                  border: 'none',
+                  backgroundColor: selectedEmailableCandidates.length > 0 ? '#0F766E' : '#2563EB',
+                  color: '#FFFFFF',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: emailableDisplayCandidates.length > 0 ? 'pointer' : 'not-allowed',
+                  opacity: emailableDisplayCandidates.length > 0 ? 1 : 0.5,
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0
+                }}
+                title={selectedEmailableCandidates.length > 0
+                  ? `Send personalized email to ${selectedEmailableCandidates.length} selected candidates`
+                  : `1-click email all ${emailableDisplayCandidates.length} matching candidates`}
+              >
+                <IconMail size={11} color="#FFFFFF" />
+                <span>
+                  {selectedEmailableCandidates.length > 0
+                    ? `Email (${selectedEmailableCandidates.length})`
+                    : `Email All (${emailableDisplayCandidates.length})`}
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Low / Narrow Results Quick Expansion Strip */}
           {displayCandidates.length > 0 && displayCandidates.length < 5 && (
             <div style={{ padding: '7px 10px', backgroundColor: '#EFF6FF', borderBottom: '1px solid #DBEAFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
@@ -3053,6 +3328,9 @@ ${plainSignaturePrefix}${finalSignatureText}`
               <>
                 {displayCandidates.slice(0, visibleCount).map((cand) => {
                   const isSelected = String(selectedCandidate?.id) === String(cand.id)
+                  const isCheckedForEmail = selectedEmailIds.has(cand.id)
+                  const hasEmail = isValidCandidateEmail(cand.email)
+                  const isAlreadyEmailed = emailedCandidateIds.has(cand.id)
                   const isFav = favoriteIds.has(cand.id)
 
                   return (
@@ -3060,28 +3338,46 @@ ${plainSignaturePrefix}${finalSignatureText}`
                       key={cand.id}
                       onClick={() => handleSelectCandidate(cand)}
                       style={{
-                        backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF',
+                        backgroundColor: isSelected ? '#EFF6FF' : (isCheckedForEmail ? '#F0FDFA' : '#FFFFFF'),
                         borderRadius: 6,
-                        border: isSelected ? '1.5px solid #2563EB' : '1px solid #E2E8F0',
+                        border: isSelected ? '1.5px solid #2563EB' : (isCheckedForEmail ? '1px solid #5EEAD4' : '1px solid #E2E8F0'),
                         padding: '10px 12px',
                         cursor: 'pointer',
                         transition: 'border-color 0.15s ease',
                         minWidth: 0
                       }}
                     >
-                      {/* Row 1: Name + Match % + Star */}
+                      {/* Row 1: Small Select Checkbox + Name + Match % + Star */}
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 3 }}>
-                        <span style={{
-                          fontSize: 13.5,
-                          fontWeight: 700,
-                          color: isSelected ? '#1D4ED8' : '#0F172A',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          minWidth: 0
-                        }} title={cand.name}>
-                          {cand.name}
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+                          <input
+                            type="checkbox"
+                            checked={isCheckedForEmail}
+                            disabled={!hasEmail}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => toggleCandidateSelect(cand.id, e)}
+                            style={{
+                              width: 13,
+                              height: 13,
+                              accentColor: '#0F766E',
+                              cursor: hasEmail ? 'pointer' : 'not-allowed',
+                              flexShrink: 0,
+                              margin: 0
+                            }}
+                            title={hasEmail ? 'Select candidate for bulk email' : 'No valid email address'}
+                          />
+                          <span style={{
+                            fontSize: 13.5,
+                            fontWeight: 700,
+                            color: isSelected ? '#1D4ED8' : '#0F172A',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            minWidth: 0
+                          }} title={cand.name}>
+                            {cand.name}
+                          </span>
+                        </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                           <span style={{
                             fontSize: 10.5,
@@ -3117,9 +3413,25 @@ ${plainSignaturePrefix}${finalSignatureText}`
                         {cand.location ? ` · ${cand.location}` : ''}
                       </div>
 
-                      {/* Row 3: Compact Source + Location Tier Pill + Top 2 Skills */}
+                      {/* Row 3: Compact Source + Emailed Badge + Location Tier Pill + Top 2 Skills */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                         {renderSourceBadge(cand.sourceCategory, cand.source)}
+                        {isAlreadyEmailed && (
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              padding: '1.5px 5.5px',
+                              borderRadius: 3,
+                              backgroundColor: '#ECFDF5',
+                              color: '#047857',
+                              border: '1px solid #A7F3D0',
+                              whiteSpace: 'nowrap'
+                            }}
+                          >
+                            Emailed
+                          </span>
+                        )}
                         {cand._locationBadge && (
                           <span
                             style={{
@@ -3843,24 +4155,85 @@ ${plainSignaturePrefix}${finalSignatureText}`
           }}>
             {/* Header */}
             <div style={{
-              padding: '16px 20px',
+              padding: '14px 20px',
               borderBottom: '1px solid #E2E8F0',
               backgroundColor: '#F8FAFC',
               display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between'
+              alignItems: 'flex-start',
+              justifyContent: 'space-between',
+              gap: 12
             }}>
-              <div>
+              <div style={{ minWidth: 0, flex: 1 }}>
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#0F172A' }}>
-                  Direct Candidate Outreach Email
+                  {bulkOutreachRecipients.length > 0
+                    ? `Bulk Candidate Outreach Email (${bulkOutreachRecipients.length} Recipients)`
+                    : 'Direct Candidate Outreach Email'}
                 </h3>
-                <div style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>
-                  Recipient: <strong>{outreachCandidate.name}</strong> ({outreachCandidate.email}) • Phone: <strong>{outreachCandidate.phone || 'N/A'}</strong>
-                </div>
+                {bulkOutreachRecipients.length > 0 ? (
+                  <>
+                    <div style={{ fontSize: 12, color: '#475569', marginTop: 3 }}>
+                      Personalized per candidate using <strong>{'{{CANDIDATE_NAME}}'}</strong> — click any chip to exclude before sending.
+                    </div>
+                    <div style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      flexWrap: 'wrap',
+                      maxHeight: 62,
+                      overflowY: 'auto',
+                      marginTop: 7
+                    }}>
+                      {bulkOutreachRecipients.map(r => (
+                        <span
+                          key={r.id || r.email}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            padding: '2px 7px',
+                            borderRadius: 4,
+                            backgroundColor: '#EFF6FF',
+                            color: '#1E40AF',
+                            border: '1px solid #BFDBFE'
+                          }}
+                          title={r.email}
+                        >
+                          <span>{r.name}</span>
+                          {!isSendingEmail && bulkOutreachRecipients.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBulkOutreachRecipients(prev => prev.filter(x => x.id !== r.id))
+                                setSelectedEmailIds(prev => {
+                                  const next = new Set(prev)
+                                  next.delete(r.id)
+                                  return next
+                                })
+                              }}
+                              style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 0, fontSize: 11, lineHeight: 1 }}
+                              title="Remove from batch"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>
+                    Recipient: <strong>{outreachCandidate.name}</strong> ({outreachCandidate.email}) • Phone: <strong>{outreachCandidate.phone || 'N/A'}</strong>
+                  </div>
+                )}
               </div>
               <button
                 type="button"
-                onClick={() => setShowEmailModal(false)}
+                onClick={() => {
+                  bulkSendCancelRef.current = true
+                  setShowEmailModal(false)
+                }}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -3874,6 +4247,44 @@ ${plainSignaturePrefix}${finalSignatureText}`
                 ✕
               </button>
             </div>
+
+            {bulkSendProgress && (
+              <div style={{ padding: '9px 20px', backgroundColor: '#EFF6FF', borderBottom: '1px solid #DBEAFE', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#1E40AF', marginBottom: 4 }}>
+                    {bulkSendProgress.done
+                      ? `Completed: ${bulkSendProgress.sent} delivered${bulkSendProgress.failed > 0 ? `, ${bulkSendProgress.failed} failed` : ''}${bulkSendProgress.cancelled ? ' (Stopped)' : ''}`
+                      : `Sending personalized outreach: ${bulkSendProgress.sent + bulkSendProgress.failed} / ${bulkSendProgress.total} (Delivered: ${bulkSendProgress.sent})`}
+                  </div>
+                  <div style={{ width: '100%', height: 5, backgroundColor: '#DBEAFE', borderRadius: 99, overflow: 'hidden' }}>
+                    <div style={{
+                      width: `${Math.min(100, Math.round(((bulkSendProgress.sent + bulkSendProgress.failed) / Math.max(1, bulkSendProgress.total)) * 100))}%`,
+                      height: '100%',
+                      backgroundColor: bulkSendProgress.failed > 0 && bulkSendProgress.sent === 0 ? '#DC2626' : '#0F766E',
+                      transition: 'width 0.25s ease'
+                    }} />
+                  </div>
+                </div>
+                {isSendingEmail && (
+                  <button
+                    type="button"
+                    onClick={() => { bulkSendCancelRef.current = true }}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: 5,
+                      border: '1px solid #FCA5A5',
+                      backgroundColor: '#FEF2F2',
+                      color: '#B91C1C',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Stop
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Email Form */}
             <div style={{ padding: '16px 20px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: 12, fontFamily: 'var(--font-sans)' }}>
@@ -3986,7 +4397,10 @@ ${plainSignaturePrefix}${finalSignatureText}`
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <button
                   type="button"
-                  onClick={() => setShowEmailModal(false)}
+                  onClick={() => {
+                    bulkSendCancelRef.current = true
+                    setShowEmailModal(false)
+                  }}
                   style={{
                     padding: '8px 14px',
                     backgroundColor: '#FFFFFF',
@@ -3998,7 +4412,7 @@ ${plainSignaturePrefix}${finalSignatureText}`
                     cursor: 'pointer'
                   }}
                 >
-                  Cancel
+                  {isSendingEmail ? 'Close' : 'Cancel'}
                 </button>
 
                 <button
@@ -4020,7 +4434,15 @@ ${plainSignaturePrefix}${finalSignatureText}`
                   }}
                 >
                   <IconMail size={13} color="#FFFFFF" />
-                  <span>{isSendingEmail ? 'Sending Email...' : 'Send Email Now'}</span>
+                  <span>
+                    {isSendingEmail
+                      ? (bulkOutreachRecipients.length > 0
+                          ? `Sending (${(bulkSendProgress?.sent || 0) + (bulkSendProgress?.failed || 0)}/${bulkOutreachRecipients.length})...`
+                          : 'Sending Email...')
+                      : (bulkOutreachRecipients.length > 0
+                          ? `Send to All ${bulkOutreachRecipients.length} Candidates`
+                          : 'Send Email Now')}
+                  </span>
                 </button>
               </div>
             </div>

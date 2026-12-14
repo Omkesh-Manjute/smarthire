@@ -17520,6 +17520,200 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
   }
 });
 
+// 5b. POST /api/recruiter/monster/send-bulk-outreach (Pooled SMTP + Hostinger Relay Fallback)
+app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb' }), async (req, res) => {
+  try {
+    const { recipients = [], subject, emailBody, emailHtml, fromEmail: reqFromEmail } = req.body || {};
+    if (!Array.isArray(recipients) || recipients.length === 0 || (!emailBody && !emailHtml)) {
+      return res.status(400).json({ success: false, error: 'Recipients list and email body are required' });
+    }
+
+    // Deduplicate valid recipient emails (max 50 per chunk call to prevent proxy timeouts)
+    const uniqueRecipients = [];
+    const seenEmails = new Set();
+    for (const r of recipients.slice(0, 50)) {
+      const em = String(r?.email || r?.toEmail || '').trim();
+      const emLower = em.toLowerCase();
+      if (!em || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) || seenEmails.has(emLower)) continue;
+      seenEmails.add(emLower);
+      uniqueRecipients.push({
+        id: r?.id ? String(r.id) : '',
+        name: String(r?.name || r?.candidateName || 'Candidate').trim() || 'Candidate',
+        email: em
+      });
+    }
+
+    if (uniqueRecipients.length === 0) {
+      return res.status(400).json({ success: false, error: 'No valid recipient email addresses provided' });
+    }
+
+    loadEmailConfigs();
+    const recruiterEmail = (req.headers['x-recruiter-email'] || reqFromEmail || 'omkesh@coolsofttech.com').toLowerCase().trim();
+    const cfg = getRecruiterEmailConfig(recruiterEmail) || emailConfigsStore['omkesh@coolsofttech.com'] || {};
+    const fromEmail = (cfg.fromEmail || recruiterEmail || process.env.EMAIL_USER || 'omkesh@coolsofttech.com').toLowerCase().trim();
+    const cleanedPass = (cfg.appPassword || (fromEmail === 'omkesh@coolsofttech.com' ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || '') : '')).replace(/\s+/g, '');
+    const smtpHost = resolveDefaultSmtpHost(cfg, fromEmail);
+    const port = parseInt(cfg.smtpPort || process.env.EMAIL_PORT || '465');
+    const isSecure = cfg.security === 'SSL' || port === 465;
+    const senderDisplayName = (cfg.displayName || (recruiterEmail.split('@')[0] ? recruiterEmail.split('@')[0].toUpperCase() : 'Omkesh Manjute')).replace(/\s*\(SmartHire\)/gi, '').trim();
+
+    const nodemailer = await import('nodemailer').catch(() => null);
+    if (!nodemailer) {
+      return res.status(500).json({ success: false, error: 'Email transport library unavailable' });
+    }
+    const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
+
+    const escapeHtmlBulk = (str = '') => String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+    const personalizeContent = (candName) => {
+      const safeName = candName || 'Candidate';
+      const safeHtmlName = escapeHtmlBulk(safeName);
+      const personalText = String(emailBody || '')
+        .replace(/\{\{\s*CANDIDATE_NAME\s*\}\}/gi, safeName)
+        .replace(/^Hi\s+Candidate,/i, `Hi ${safeName},`);
+      const personalHtml = emailHtml
+        ? String(emailHtml)
+            .replace(/\{\{\s*CANDIDATE_NAME\s*\}\}/gi, safeHtmlName)
+            .replace(/Hi\s+<strong>Candidate<\/strong>,/i, `Hi <strong>${safeHtmlName}</strong>,`)
+            .replace(/Hi\s+Candidate,/i, `Hi ${safeHtmlName},`)
+        : undefined;
+      return { personalText, personalHtml };
+    };
+
+    // Build ordered SMTP transport attempts (Primary first if configured & not on cooldown, then Hostinger relays)
+    const attempts = [];
+    if (cleanedPass && getSmtpCooldownRemainingMs(fromEmail) === 0) {
+      attempts.push({
+        isRelay: false,
+        email: fromEmail,
+        fromHeader: `"${senderDisplayName}" <${fromEmail}>`,
+        replyTo: fromEmail,
+        transporterOpts: {
+          pool: true,
+          maxConnections: 2,
+          maxMessages: 100,
+          host: smtpHost,
+          port,
+          secure: isSecure,
+          auth: { user: fromEmail, pass: cleanedPass },
+          tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 15000
+        }
+      });
+    }
+    for (const relay of getConfiguredHostingerRelays()) {
+      attempts.push({
+        isRelay: true,
+        email: relay.email,
+        fromHeader: `"${senderDisplayName} (SmartHire)" <${relay.email}>`,
+        replyTo: recruiterEmail,
+        transporterOpts: {
+          pool: true,
+          maxConnections: 2,
+          maxMessages: 100,
+          host: relay.host,
+          port: relay.port,
+          secure: relay.secure,
+          auth: { user: relay.email, pass: relay.pass },
+          tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 15000
+        }
+      });
+    }
+
+    if (attempts.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: `No SMTP credentials configured for ${recruiterEmail}. Please configure your App Password in Settings -> Email Configuration.`
+      });
+    }
+
+    const delivered = [];
+    const failed = [];
+    let pending = [...uniqueRecipients];
+    let lastFrom = fromEmail;
+    let usedRelay = false;
+
+    for (const attempt of attempts) {
+      if (pending.length === 0) break;
+      const transporter = createTransport(attempt.transporterOpts);
+      const nextPending = [];
+      let authBlocked = false;
+
+      for (let i = 0; i < pending.length; i++) {
+        const rec = pending[i];
+        if (authBlocked) {
+          nextPending.push(rec);
+          continue;
+        }
+        const { personalText, personalHtml } = personalizeContent(rec.name);
+        try {
+          await transporter.sendMail({
+            from: attempt.fromHeader,
+            to: rec.email,
+            replyTo: attempt.replyTo,
+            subject: subject || 'Immediate Opportunity',
+            text: personalText,
+            html: personalHtml
+          });
+          delivered.push({ id: rec.id, email: rec.email, name: rec.name });
+          lastFrom = attempt.email;
+          usedRelay = attempt.isRelay;
+        } catch (sendErr) {
+          console.warn(`[MonsterBulkOutreach] ${attempt.email} -> ${rec.email} failed:`, sendErr.message);
+          if (!attempt.isRelay && isSmtpBurstOrAuthLock(sendErr.message)) {
+            markSmtpCooldown(attempt.email);
+            evictSmtpTransportersForEmail(attempt.email);
+            authBlocked = true;
+            nextPending.push(rec);
+          } else if (isSmtpBurstOrAuthLock(sendErr.message)) {
+            authBlocked = true;
+            nextPending.push(rec);
+          } else {
+            nextPending.push({ ...rec, _err: sendErr.message });
+          }
+        }
+        if (i < pending.length - 1 && !authBlocked) {
+          await new Promise(r => setTimeout(r, 140));
+        }
+      }
+
+      try {
+        transporter.close();
+      } catch (_) {}
+      pending = nextPending;
+    }
+
+    for (const rem of pending) {
+      failed.push({ id: rem.id, email: rem.email, name: rem.name, error: rem._err || 'SMTP delivery failed' });
+    }
+
+    return res.json({
+      success: delivered.length > 0,
+      sentCount: delivered.length,
+      failedCount: failed.length,
+      delivered,
+      deliveredIds: delivered.map(d => d.id).filter(Boolean),
+      failed,
+      from: lastFrom,
+      usingRelay: usedRelay,
+      message: delivered.length > 0
+        ? `Delivered ${delivered.length} email${delivered.length === 1 ? '' : 's'}${failed.length > 0 ? ` (${failed.length} failed)` : ''} via ${lastFrom}`
+        : (failed[0]?.error || 'Bulk email delivery failed')
+    });
+  } catch (err) {
+    console.error('[MonsterAPI] send-bulk-outreach error:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // 6. Monster Employer Account Credentials Endpoints (Per-User Storage)
 const MONSTER_CONFIGS_FILE = path.resolve(__dirname, 'monster_user_configs.json');
 let monsterConfigsStore = {};
