@@ -37,7 +37,8 @@ import {
 import SmartHireMatchingEngine from './matching_engine.cjs'
 import {
   evaluateCandidateLocationMatch,
-  evaluateBooleanQueryShared
+  evaluateBooleanQueryShared,
+  sanitizeCandidateSkills
 } from '../src/utils/sourcingSearchHelpers.js'
 import {
   loadBlogsFromDisk,
@@ -14502,7 +14503,8 @@ function candidateMatchesLocationText(candOrText, rawQuery, options = {}) {
 
 function isNoisyScrapedRole(raw = '') {
   const s = String(raw || '').trim();
-  if (!s || s === 'Senior Specialist' || s.includes('undefined')) return true;
+  if (!s || s === 'Senior Specialist' || s.includes('undefined') || /\[object\s+object\]/i.test(s)) return true;
+  if (/^(?:india|usa|united\s+states|remote|n\/a|unknown)$/i.test(s) || /,\s*\d{5,6}$/.test(s)) return true;
   if (/https?:\/\/|linkedin\.com|mailto:|@/i.test(s)) return true;
   if (/^(?:linkedin|email|e-mail|phone|mobile|cell|contact|name|github|portfolio)\s*:/i.test(s)) return true;
   if (/^[\d\s()+\-.]{7,}$/.test(s)) return true;
@@ -14532,6 +14534,8 @@ function cleanMojibakeAndEmailRoleText(raw = '') {
     .replace(/\s*[—–\-]+\s*(?:Remote\s+)?(?:Contract\s+)?Opport(?:\.{1,3}|unity.*)?$/i, '')
     .replace(/\s*[—–\-]+\s*Position\s*$/i, '')
     .replace(/\.{3,}$/, '')
+    .replace(/\b(Senior|Sr\.?|Lead|Principal|Junior|Jr\.?|Staff|Associate)\s+\1\b/gi, '$1')
+    .replace(/\b(Senior|Sr\.?|Lead|Principal|Junior|Jr\.?|Staff|Associate)\s+\1\b/gi, '$1')
     .replace(/^[\s—–\-:]+|[\s—–\-:]+$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -14783,8 +14787,9 @@ app.get('/api/recruiter/email-streams', (req, res) => {
 
     const cleanName = (c.name && c.name !== 'Candidate' && c.name.trim() !== '') ? c.name : (c.extracted_profile?.name || (c.email ? c.email.split('@')[0] : 'Applicant'));
     const cleanEmail = c.email || c.extracted_profile?.email || c.email_context?.sender_email || '';
-    const cleanSkills = (Array.isArray(c.skills) && c.skills.length > 0) ? c.skills : (c.extracted_profile?.skills || ['Java', 'SQL', 'Cloud']);
-    const cleanRole = sanitizeScrapedRole(c.role, c, cleanSkills);
+    const rawSkills = (Array.isArray(c.skills) && c.skills.length > 0) ? c.skills : (c.extracted_profile?.skills || ['Java', 'SQL', 'Cloud']);
+    const cleanRole = sanitizeScrapedRole(c.role, c, rawSkills);
+    const cleanSkills = sanitizeCandidateSkills(rawSkills, cleanRole);
 
     // Resolve accurate experience from candidate resume text / profile
     const candidateExp = extractCandidateExperience(c.resumeText, c.summary, c.extracted_profile, cleanRole);

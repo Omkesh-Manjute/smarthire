@@ -40,8 +40,8 @@ const COMMON_SKILLS = [
   'QA Automation', 'SDET', 'Selenium', 'Cypress', 'Playwright', 'TestNG', 'Cucumber', 'Manual Testing',
   'Cisco', 'Palo Alto', 'Firewall', 'Network Security', 'Routing', 'Switching',
   'Data Governance', 'Power BI', 'Tableau', 'ETL', 'Informatica', 'Collibra',
-  'Data Engineer', 'Apache Spark', 'PySpark', 'Kafka', 'Hadoop',
-  'Business Analyst', 'Product Owner', 'Scrum Master', 'Agile', 'JIRA', 'BRD', 'UAT',
+  'Data Engineering', 'Apache Spark', 'PySpark', 'Kafka', 'Hadoop',
+  'Business Analysis', 'Requirements Gathering', 'User Stories', 'Scrum', 'Agile', 'JIRA', 'BRD', 'FRD', 'UAT',
   'Salesforce', 'SAP', 'Workday', 'ServiceNow',
   'Git', 'Linux', 'REST API', 'GraphQL', 'Jenkins', 'Ansible'
 ];

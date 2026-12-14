@@ -4,6 +4,9 @@ import { parseJobDescriptionToAST, formatJobDescriptionText, scrubConfidentialCl
 import {
   US_LOCATION_SUGGESTIONS,
   safeSkillLabelShared,
+  sanitizeCandidateSkills,
+  classifyRoleFamily,
+  computeCandidateRequisitionFit,
   parseLocationQuery,
   resolveJobStateInfo,
   evaluateCandidateLocationMatch,
@@ -161,6 +164,8 @@ function cleanCandidateMojibakeText(raw = '') {
     .replace(/\s*[—–\-]+\s*(?:Remote\s+)?(?:Contract\s+)?Opport(?:\.{1,3}|unity.*)?$/i, '')
     .replace(/\s*[—–\-]+\s*Position\s*$/i, '')
     .replace(/\.{3,}$/, '')
+    .replace(/\b(Senior|Sr\.?|Lead|Principal|Junior|Jr\.?|Staff|Associate)\s+\1\b/gi, '$1')
+    .replace(/\b(Senior|Sr\.?|Lead|Principal|Junior|Jr\.?|Staff|Associate)\s+\1\b/gi, '$1')
     .replace(/^[\s—–\-:]+|[\s—–\-:]+$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
@@ -169,6 +174,9 @@ function cleanCandidateMojibakeText(raw = '') {
 function sanitizeCandidateTitle(rawTitle = '', resumeSrc = '', cleanSkills = []) {
   const raw = cleanCandidateMojibakeText(rawTitle)
   const isNoisy = !raw || raw === 'Senior Specialist' || raw.includes('undefined') ||
+    /\[object\s+object\]/i.test(raw) ||
+    /^(?:india|usa|united\s+states|remote|n\/a|unknown)$/i.test(raw) ||
+    /,\s*\d{5,6}$/.test(raw) ||
     /https?:\/\/|linkedin\.com|mailto:|@/i.test(raw) ||
     /^(?:linkedin|email|e-mail|phone|mobile|cell|contact|name|github|portfolio)\s*:/i.test(raw) ||
     /^[\d\s()+\-.]{7,}$/.test(raw)
@@ -777,13 +785,14 @@ export default function MonsterSourcingModule({
             resolvedCategory = 'mobile_app'
           }
 
-          // Bulletproof normalization of skills array to ensure 0% objects
+          // Bulletproof normalization of skills array to ensure 0% objects and strip cross-role tag pollution
           const rawSkills = c.skills || c.candidateSkills || []
-          const cleanSkills = Array.isArray(rawSkills)
+          const rawCleanSkills = Array.isArray(rawSkills)
             ? rawSkills.map(safeSkillLabel).filter(Boolean)
             : (typeof rawSkills === 'string' ? rawSkills.split(/[,;|]/).map(s => s.trim()).filter(Boolean) : ['Software Engineering'])
 
-          const cleanTitle = sanitizeCandidateTitle(c.role || c.jobTitle, `${c.summary || ''} ${c.resumeSnippet || ''} ${c.resumeText || ''}`, cleanSkills)
+          const cleanTitle = sanitizeCandidateTitle(c.role || c.jobTitle, `${c.summary || ''} ${c.resumeSnippet || ''} ${c.resumeText || ''}`, rawCleanSkills)
+          const cleanSkills = sanitizeCandidateSkills(rawCleanSkills, cleanTitle)
 
           list.push({
             id: String(c.id || c.candidateId || `cand-${Date.now()}-${Math.random().toString(36).substring(7)}`),
@@ -1037,8 +1046,10 @@ export default function MonsterSourcingModule({
   ])
 
   const filteredCandidates = useMemo(() => {
+    const queryFamily = activeBooleanQuery.trim() ? classifyRoleFamily(activeBooleanQuery) : 'general'
+
     return sidebarFilteredPool.map(c => {
-      let matchScore = 70
+      let matchScore = 58
       const titleTokens = filterTitle.toLowerCase().split(/[\s,/-]+/).filter(w => w.length >= 2)
       const skillTokens = filterSkills.toLowerCase().split(/[\s,/-]+/).filter(w => w.length >= 2)
 
@@ -1059,7 +1070,13 @@ export default function MonsterSourcingModule({
       const matchedBoolClient = activeBooleanQuery.trim() && evaluateBooleanQuery(activeBooleanQuery, enrichedCand)
       const matchedBoolServer = serverBooleanMatchIds && serverBooleanMatchIds.has(String(c.id))
       if (matchedBoolClient || matchedBoolServer) {
-        matchScore += 18
+        matchScore += 10
+      }
+
+      // Requisition Role-Family Alignment & Skill Overlap (surfaces exact Business Analysts first, gates mismatches)
+      const reqFit = currentJob ? computeCandidateRequisitionFit(enrichedCand, currentJob, resumeCache[c.id]) : null
+      if (reqFit) {
+        matchScore += reqFit.scoreBoost
       }
 
       // Location Tier Priority & Badge (Local > In-State > Open to Relocate > Remote / US)
@@ -1090,20 +1107,33 @@ export default function MonsterSourcingModule({
         }
       }
 
+      const isReqScopedBoolean = Boolean(
+        useBooleanFilter &&
+        activeBooleanQuery.trim() &&
+        currentJob &&
+        !filterTitle.trim() &&
+        reqFit &&
+        reqFit.reqFamily !== 'general' &&
+        (queryFamily === reqFit.reqFamily || activeBooleanVariants.some(v => v.query.trim() === activeBooleanQuery.trim()))
+      )
+
       return {
         ...c,
         _matchesBoolean: Boolean(matchedBoolClient || matchedBoolServer),
+        _isReqRoleMismatch: Boolean(isReqScopedBoolean && reqFit?.isRoleMismatch),
+        _roleFit: reqFit?.roleFit || 'neutral',
         _locationTier,
         _locationBadge,
-        matchScore: Math.min(99, Math.max(55, matchScore))
+        matchScore: Math.min(99, Math.max(45, matchScore))
       }
     }).filter(c => {
       if (useBooleanFilter && activeBooleanQuery.trim()) {
-        return c._matchesBoolean
+        if (!c._matchesBoolean) return false
+        if (c._isReqRoleMismatch) return false
       }
       return true
     }).sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0))
-  }, [sidebarFilteredPool, useBooleanFilter, activeBooleanQuery, filterTitle, filterSkills, filterLocation, filterStateWide, filterRelocation, currentJobStateInfo, resumeCache, serverBooleanMatchIds])
+  }, [sidebarFilteredPool, useBooleanFilter, activeBooleanQuery, activeBooleanVariants, filterTitle, filterSkills, filterLocation, filterStateWide, filterRelocation, currentJob, currentJobStateInfo, resumeCache, serverBooleanMatchIds])
 
   // Strictly respect Boolean queries: NEVER silently dump unrelated roles (e.g. Data Engineers on a BA search)
   const displayCandidates = useMemo(() => {

@@ -8,7 +8,9 @@ import {
   evaluateBooleanQueryShared,
   evaluateCandidateLocationMatch,
   parseLocationQuery,
-  resolveJobStateInfo
+  resolveJobStateInfo,
+  sanitizeCandidateSkills,
+  computeCandidateRequisitionFit
 } from '../smarthire-react/src/utils/sourcingSearchHelpers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -177,6 +179,63 @@ test('9. Real jobs.json + candidates.json Broad Boolean recall check', () => {
   assert.ok(broadHits.length > 0, `Expected >0 Broad Boolean hits for ${javaJob.title}`);
   assert.ok(locRelocHits.length > 0, `Expected >0 State+Relocation hits for ${javaJob.title} (${javaJob.location})`);
   console.log(`     -> Job "${javaJob.title}" (${javaJob.location}): Broad=${broadHits.length} hits, State+Reloc=${locRelocHits.length} hits`);
+});
+
+test('10. Strips NC DHHS agency prefix & Project Lead suffix cleanly', () => {
+  assert.deepStrictEqual(
+    extractCleanRoleTitles('NC DHHS Senior Business Analyst (817291)'),
+    ['Business Analyst']
+  );
+  assert.deepStrictEqual(
+    extractCleanRoleTitles('Business Analyst - Project Lead (14905)'),
+    ['Business Analyst']
+  );
+});
+
+test('11. Blocks Java Full Stack / Senior Software Engineer false positives on Business Analyst reqs', () => {
+  const baJob = {
+    id: '159787',
+    title: 'NC DHHS Senior Business Analyst (817291)',
+    skills: ['Business Analysis', 'Agile', 'UAT'],
+    location: 'Raleigh, NC'
+  };
+  const baQuery = generateBooleanVariants(baJob.title, baJob.skills, [], baJob.location)[0].query;
+
+  const pollutedSwe = {
+    id: 'cand-email-1797007737245-566',
+    name: 'Senior Software',
+    role: 'Senior Senior Software Engineer',
+    skills: ['Java', 'Spring Boot', 'Business Analyst', 'Agile', 'UAT'],
+    resumeText: 'Senior Software Engineer with 9 years building Java Spring Boot microservices and UAT.'
+  };
+  const collabJava = {
+    id: 'C-76605',
+    name: 'Java Dev',
+    role: 'Senior Java Full Stack Developer',
+    skills: ['Java', 'Spring Boot', 'Agile', 'UAT'],
+    resumeText: 'Collaborated with Business Analysts, Product Owners, and QA in Agile sprints. Aligned with BSA/AML requirements.'
+  };
+  const realBa = {
+    id: 'cand-real-ba',
+    name: 'Lead BA',
+    role: 'Lead Business Analyst & Project Delivery Consultant',
+    skills: ['Business Analysis', 'Agile', 'UAT', 'BRD'],
+    resumeText: 'Senior Business Analyst leading requirements gathering, UAT coordination, and Agile ceremonies.'
+  };
+
+  assert.deepStrictEqual(
+    sanitizeCandidateSkills(pollutedSwe.skills, pollutedSwe.role).includes('Business Analyst'),
+    false
+  );
+  assert.strictEqual(evaluateBooleanQueryShared(baQuery, pollutedSwe), false);
+  assert.strictEqual(evaluateBooleanQueryShared(baQuery, collabJava), false);
+  assert.strictEqual(evaluateBooleanQueryShared(baQuery, realBa), true);
+
+  assert.strictEqual(computeCandidateRequisitionFit(pollutedSwe, baJob).isRoleMismatch, true);
+  assert.strictEqual(computeCandidateRequisitionFit(collabJava, baJob).isRoleMismatch, true);
+  const realBaFit = computeCandidateRequisitionFit(realBa, baJob);
+  assert.strictEqual(realBaFit.isRoleMismatch, false);
+  assert.strictEqual(realBaFit.roleFit, 'exact');
 });
 
 console.log(`\nALL ${passed} / ${passed} SOURCING SEARCH HELPER TESTS PASSED!`);

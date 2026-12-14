@@ -514,13 +514,14 @@ export function extractCleanRoleTitles(rawTitle = '') {
     // Remove leading requisition numbers or state agency prefixes (e.g. "VITA - ", "DOAS ", "DHS - ", "#159325 — ")
     .replace(/^[#\d\s–—-]+\s*[—–-]\s*/g, '')
     .replace(/^(?:req|requisition)\s*#?\s*\d+\s*[:\-–—]?\s*/i, '')
-    .replace(/^(?:VITA|DOAS|SCDHHS|DHS|NYS\s*ITS|ODJFS|TDH|VDH|NC\s*DIT)\s*[-–—:\s]+/i, '')
+    .replace(/^(?:(?:NC|SC|VA|WI|MI|OH|FL|TX|GA|NY)\s+)?(?:VITA|DOAS|SCDHHS|NCDHHS|DHHS|DHS|NYS\s*ITS|ODJFS|TDH|VDH|DIT)\s*[-–—:\s]+/i, '')
     // Remove trailing tracking codes like "- PR1095544-R219228", "- 537701800R", "- UTA-JB", "- Repost"
     .replace(/\s*[-–—|#:]*\s*(?:PR\d+[-A-Z0-9]*|\d{5,}[A-Z]*|UTA-[A-Z]+|Repost|Re-post)\s*$/gi, '')
     .replace(/\s*[-–—|#:]\s*(?:req|requisition|id|no)?\s*\d+.*$/i, '')
     // Remove trailing work-type or generic level postfixes
     .replace(/\s*[-–—|]\s*(?:contract|c2c|w2|remote|hybrid|onsite|full\s*time|part\s*time|urgent|open|advanced|expert|intermediate|entry)\b.*$/i, '')
     .replace(/\s*[-–—]\s*(?:Programmer|Level)\s*\d+\s*[-–—]\s*/i, ' ')
+    .replace(/\s*[-–—]\s*(?:Project\s*Lead|Team\s*Lead)\s*$/i, '')
     .trim();
 
   // Strip standalone level numerals, Roman tiers, and grade letters ("5", "III", "IV/Sr.", "C - Advanced")
@@ -716,41 +717,256 @@ export function buildStrictPhraseRegex(phrase = '') {
   return new RegExp(`(?:^|[^a-z0-9])${joiner}(?:$|[^a-z0-9])`, 'i');
 }
 
+const NON_SKILL_ROLE_LABELS = new Set([
+  'business analyst',
+  'product owner',
+  'scrum master',
+  'project manager',
+  'program manager',
+  'data engineer',
+  'software engineer',
+  'java developer',
+  'full stack developer'
+]);
+
+/**
+ * Removes polluted job-title labels from candidate skills when the candidate's own headline role
+ * does not match that title (prevents email-scraper cross-role tag pollution).
+ */
+export function sanitizeCandidateSkills(skills = [], candTitleText = '') {
+  const arr = Array.isArray(skills)
+    ? skills.map(safeSkillLabelShared).filter(Boolean)
+    : String(skills || '').split(/[,;|]/).map(s => s.trim()).filter(Boolean);
+  const titleLower = String(candTitleText || '').toLowerCase();
+  if (!titleLower) return arr;
+
+  return arr.filter(sk => {
+    const low = sk.toLowerCase().trim();
+    if (!NON_SKILL_ROLE_LABELS.has(low)) return true;
+    // Keep only if the candidate's headline actually reflects this role (or generic/no title)
+    if (titleLower.includes(low)) return true;
+    if (low === 'business analyst' && /\b(?:business\s*(?:systems?\s*)?analyst|systems?\s*analyst|bsa|product\s*analyst)\b/i.test(titleLower)) return true;
+    if (low === 'data engineer' && /\b(?:data\s+engineer|etl|big\s+data)\b/i.test(titleLower)) return true;
+    if (low === 'scrum master' && /\b(?:scrum\s+master|agile\s+coach|project\s+manager|program\s+manager)\b/i.test(titleLower)) return true;
+    if (low === 'product owner' && /\b(?:product\s+owner|product\s+manager|business\s+analyst)\b/i.test(titleLower)) return true;
+    return false;
+  });
+}
+
+function stripCollaborationRoleFalsePositives(text = '') {
+  return String(text || '')
+    // Prevent "collaborated with Business Analysts, Product Owners..." from false-matching role Boolean queries
+    .replace(/\b(?:collaborat\w*|work(?:ed|ing)?|partner\w*|interact\w*|coordinat\w*|liais\w*|communicat\w*|assist\w*|align\w*|interfac\w*|consult\w*|support\w*|engag\w*|report\w*)\s+(?:closely\s+|directly\s+)?(?:with|alongside|along\s+with|to|for)\s+(?:the\s+|our\s+|various\s+|multiple\s+|cross-functional\s+|qa,?\s+|developers?,?\s+|architects?,?\s+|product\s+owners?,?\s+|scrum\s+masters?,?\s+|and\s+){0,5}(?:business\s+(?:systems?\s+)?analysts?|systems?\s+analysts?|product\s+owners?|scrum\s+masters?|project\s+managers?|qa\s+(?:engineers?|analysts?|team))\b/gi, ' ')
+    // Prevent banking compliance acronym "BSA/AML" from false-matching Business Systems Analyst ("BSA")
+    .replace(/\bbsa\s*\/\s*aml\b/gi, 'aml')
+    .replace(/\baml\s*\/\s*bsa\b/gi, 'aml');
+}
+
+const ROLE_FAMILY_RULES = [
+  { family: 'business_analyst', rx: /\b(?:business\s+systems?\s+analyst|business\s+process\s+analyst|technical\s+business\s+analyst|business\s+analyst|functional\s+analyst|requirements?\s+analyst|product\s+analyst|\bbsa\b)\b/i },
+  { family: 'project_mgr', rx: /\b(?:project\s+manager|program\s+manager|scrum\s+master|delivery\s+manager|product\s+owner|product\s+manager|project\s+lead|\bpmo\b)\b/i },
+  { family: 'qa_test', rx: /\b(?:qa\s+analyst|qa\s+engineer|qa\s+lead|quality\s+assurance|\bsdet\b|test\s+engineer|automation\s+tester|ada\s+tester)\b/i },
+  { family: 'data_bi', rx: /\b(?:data\s+engineer|etl\s+developer|big\s+data|data\s+warehouse|data\s+analyst|bi\s+developer|power\s+bi|tableau|business\s+intelligence|data\s+scientist|data\s+architect)\b/i },
+  { family: 'devops_cloud', rx: /\b(?:devops|\bsre\b|site\s+reliability|cloud\s+engineer|cloud\s+architect|platform\s+engineer|infrastructure\s+(?:solutions?\s+)?architect)\b/i },
+  { family: 'network_admin', rx: /\b(?:network\s+admin|systems?\s+admin|sysadmin|network\s+engineer|helpdesk|help\s+desk|desktop\s+support|it\s+support|technician)\b/i },
+  { family: 'security', rx: /\b(?:security\s+(?:analyst|specialist|engineer|architect)|cybersecurity|infosec|information\s+security)\b/i },
+  { family: 'salesforce', rx: /\bsalesforce\b/i },
+  { family: 'dynamics', rx: /\b(?:dynamics\s*365|\bd365\b|power\s*platform|power\s*apps)\b/i },
+  { family: 'ai_ml', rx: /\b(?:generative\s+ai|\bai\b.*(?:engineer|developer)|machine\s+learning|\bllm\b)\b/i },
+  { family: 'java_dev', rx: /\b(?:java\b.*(?:developer|engineer|architect|full[\s-]*stack|backend)|j2ee|spring\s*boot)\b/i },
+  { family: 'dotnet_dev', rx: /(?:\.net|dot\s*net|asp\.net|c#)\b/i },
+  { family: 'software_dev', rx: /\b(?:software\s+engineer|software\s+developer|full[\s-]*stack\s+developer|application\s+developer|programmer\s+analyst|web\s+developer|frontend\s+developer|backend\s+developer|python\s+developer|react\s+developer|angular\s+developer|node\.?js\s+developer)\b/i }
+];
+
+const COMPATIBLE_ROLE_FAMILIES = {
+  business_analyst: ['project_mgr'],
+  project_mgr: ['business_analyst'],
+  qa_test: ['business_analyst'],
+  data_bi: ['ai_ml', 'software_dev'],
+  devops_cloud: ['software_dev', 'network_admin'],
+  network_admin: ['devops_cloud', 'security'],
+  security: ['network_admin', 'devops_cloud'],
+  salesforce: ['business_analyst', 'software_dev'],
+  dynamics: ['business_analyst', 'dotnet_dev'],
+  ai_ml: ['data_bi', 'software_dev'],
+  java_dev: ['software_dev'],
+  dotnet_dev: ['software_dev'],
+  software_dev: ['java_dev', 'dotnet_dev', 'devops_cloud', 'ai_ml']
+};
+
+export function classifyRoleFamily(titleText = '', skillsArr = []) {
+  const titleStr = String(titleText || '').trim();
+  for (const rule of ROLE_FAMILY_RULES) {
+    if (rule.rx.test(titleStr)) return rule.family;
+  }
+  const skillsStr = Array.isArray(skillsArr) ? skillsArr.join(' ') : String(skillsArr || '');
+  if (skillsStr) {
+    if (/\b(?:java|spring\s*boot|j2ee)\b/i.test(skillsStr)) return 'java_dev';
+    if (/(?:\.net|asp\.net|c#)/i.test(skillsStr)) return 'dotnet_dev';
+    if (/\b(?:business\s+analysis|requirements\s+gathering|brd|frd)\b/i.test(skillsStr)) return 'business_analyst';
+  }
+  return 'general';
+}
+
+function candidateHasExplicitRoleEvidence(cand, targetFamily, resumeText = '') {
+  const rule = ROLE_FAMILY_RULES.find(r => r.family === targetFamily);
+  if (!rule) return false;
+  const headerText = [
+    cand.title,
+    cand.role,
+    cand.currentRole,
+    cand.previousRole,
+    cand.extracted_profile?.role,
+    cand.summary,
+    String(resumeText || '').slice(0, 700)
+  ].filter(Boolean).join('\n');
+  const cleanedHeader = stripCollaborationRoleFalsePositives(headerText);
+  return rule.rx.test(cleanedHeader);
+}
+
+/**
+ * Evaluates Requisition-to-Candidate role family alignment and skill overlap
+ * so non-matching engineering titles (e.g. Java Full Stack Developer) don't pollute Analyst searches.
+ */
+export function computeCandidateRequisitionFit(cand, job, cachedResumeText = '') {
+  if (!cand || !job) {
+    return { scoreBoost: 0, roleFit: 'neutral', isRoleMismatch: false, matchedSkillsCount: 0 };
+  }
+
+  const jobTitle = String(job.title || '');
+  const jobSkills = (Array.isArray(job.skills) ? job.skills : []).map(safeSkillLabelShared).filter(Boolean);
+  // Classify job primarily from title; only fall back to skills if title is generic (e.g. "Programmer Analyst 5", "Specialist")
+  let reqFamily = 'general';
+  for (const rule of ROLE_FAMILY_RULES) {
+    if (rule.rx.test(jobTitle)) {
+      if (rule.family === 'software_dev' && /\b(?:programmer\s+analyst|application\s+developer)\b/i.test(jobTitle)) {
+        const skillFam = classifyRoleFamily('', jobSkills);
+        reqFamily = (skillFam === 'java_dev' || skillFam === 'dotnet_dev') ? skillFam : rule.family;
+      } else {
+        reqFamily = rule.family;
+      }
+      break;
+    }
+  }
+  if (reqFamily === 'general') {
+    reqFamily = classifyRoleFamily(jobTitle, jobSkills);
+  }
+
+  const candHeadline = [cand.title, cand.role, cand.currentRole, cand.extracted_profile?.role].filter(Boolean).join(' ');
+  const resumeFull = String(cachedResumeText || cand.resumeText || cand.resume_text || cand.resumeSnippet || '');
+
+  // Classify candidate STRICTLY from headline (do NOT let polluted skills array override an explicit Java/SWE headline)
+  let candFamily = 'general';
+  for (const rule of ROLE_FAMILY_RULES) {
+    if (rule.rx.test(candHeadline)) {
+      candFamily = rule.family;
+      break;
+    }
+  }
+  // If candidate headline is generic/missing/location-noise, inspect resume header (first 500 chars)
+  if (candFamily === 'general' && resumeFull) {
+    const cleanHeader = stripCollaborationRoleFalsePositives(resumeFull.slice(0, 500));
+    for (const rule of ROLE_FAMILY_RULES) {
+      if (rule.rx.test(cleanHeader)) {
+        candFamily = rule.family;
+        break;
+      }
+    }
+  }
+
+  let roleFit = 'neutral';
+  let roleScore = 4;
+  let isRoleMismatch = false;
+  const reqRule = ROLE_FAMILY_RULES.find(r => r.family === reqFamily);
+  const headlineHasReq = Boolean(reqRule && reqRule.rx.test(candHeadline));
+  const isAdjacentFamily = (COMPATIBLE_ROLE_FAMILIES[reqFamily] || []).includes(candFamily);
+
+  if (reqFamily === 'general') {
+    roleFit = 'neutral';
+    roleScore = 6;
+  } else if (candFamily === reqFamily || headlineHasReq) {
+    roleFit = 'exact';
+    roleScore = 22;
+  } else if (candFamily === 'general') {
+    if (candidateHasExplicitRoleEvidence(cand, reqFamily, resumeFull)) {
+      roleFit = 'exact';
+      roleScore = 18;
+    } else {
+      roleFit = 'neutral';
+      roleScore = 4;
+    }
+  } else if (isAdjacentFamily) {
+    roleFit = 'adjacent';
+    roleScore = candidateHasExplicitRoleEvidence(cand, reqFamily, resumeFull) ? 14 : 8;
+  } else {
+    roleFit = 'mismatch';
+    roleScore = -25;
+    isRoleMismatch = true;
+  }
+
+  // Skill overlap bonus (0 to +12)
+  const cleanCandSkills = sanitizeCandidateSkills(cand.skills, candHeadline);
+  const candSkillHaystack = `${cleanCandSkills.join(' ')} ${resumeFull.slice(0, 2500)}`.toLowerCase();
+  let matchedSkillsCount = 0;
+  for (const sk of jobSkills) {
+    const expanded = expandSkillTerms([sk], 4);
+    if (expanded.some(term => candSkillHaystack.includes(term.toLowerCase()))) {
+      matchedSkillsCount++;
+    }
+  }
+  const skillRatio = jobSkills.length > 0 ? (matchedSkillsCount / jobSkills.length) : 0;
+  const skillBoost = Math.round(skillRatio * 12);
+
+  return {
+    reqFamily,
+    candFamily,
+    roleFit,
+    isRoleMismatch,
+    matchedSkillsCount,
+    scoreBoost: roleScore + skillBoost
+  };
+}
+
 /**
  * Evaluates a Boolean query against a candidate profile + full resume text.
  * Extracts quoted phrases BEFORE converting boolean operators so words like "and"/"or" inside quotes stay intact.
+ * Filters polluted role-title tags in skills and collaboration-with-BA phrasing in resumes.
  */
 export function evaluateBooleanQueryShared(query, cand) {
   if (!query || !String(query).trim()) return true;
   if (!cand) return false;
 
-  const candSkillsStr = Array.isArray(cand.skills)
-    ? cand.skills.map(safeSkillLabelShared).join(' ')
-    : String(cand.skills || '');
-  const resumeFull = String(
+  const candHeadline = [
+    cand.title,
+    cand.role,
+    cand.currentRole,
+    cand.previousRole,
+    cand.extracted_profile?.role
+  ].filter(Boolean).join(' ');
+
+  const sanitizedSkills = sanitizeCandidateSkills(cand.skills, candHeadline);
+  const candSkillsStr = sanitizedSkills.join(' ');
+  const rawResume = String(
     cand.resumeText ||
     cand.resume_text ||
     cand.documents?.resume?.resumeText ||
     cand.legalDocs?.resume?.resumeText ||
     ''
   );
+  const resumeClean = stripCollaborationRoleFalsePositives(rawResume);
+  const summaryClean = stripCollaborationRoleFalsePositives(`${cand.summary || ''} ${cand.resumeSnippet || ''}`);
 
   const fullText = [
     cand.name,
-    cand.title,
-    cand.role,
-    cand.currentRole,
-    cand.previousRole,
-    cand.extracted_profile?.role,
+    candHeadline,
     cand.currentCompany,
     cand.company,
     candSkillsStr,
     cand.location,
     cand.currentLocation,
     cand.experience,
-    cand.summary,
-    cand.resumeSnippet,
-    resumeFull
+    summaryClean,
+    resumeClean
   ].filter(Boolean).join(' ').toLowerCase();
 
   const termMap = new Map();
