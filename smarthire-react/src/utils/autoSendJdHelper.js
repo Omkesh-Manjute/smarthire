@@ -26,9 +26,12 @@ export async function autoSendJobDescriptionToCandidate({ candidate, job, recrui
 
   const candName = candidate.name || candidate.extracted_profile?.name || 'Candidate';
 
-  // Resolve recruiter details
+  // Resolve recruiter details (strictly Yahoo / recruiter mailbox, never support@smarthireus.com)
   const myName = recruiterUser?.name || 'Technical Recruiter';
-  const myEmail = recruiterUser?.email || 'support@smarthireus.com';
+  const rawEmail = String(recruiterUser?.email || '').toLowerCase().trim();
+  const myEmail = (rawEmail && !rawEmail.endsWith('@smarthireus.com') && !rawEmail.endsWith('@praximinds.com'))
+    ? rawEmail
+    : 'omkesh@coolsofttech.com';
   const myCompany = 'SmartHire Team';
 
   // Resolve job details

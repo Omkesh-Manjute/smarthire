@@ -38,7 +38,7 @@ export default function EmailContactsDirectory() {
   const [isSendingJd, setIsSendingJd] = useState(false);
   const [sendResult, setSendResult] = useState(null);
   const [targetRecipients, setTargetRecipients] = useState([]);
-  const [deliveryChannel, setDeliveryChannel] = useState('auto');
+  const [deliveryChannel] = useState('personal');
   const [sendProgress, setSendProgress] = useState({
     current: 0,
     total: 0,
@@ -1356,29 +1356,22 @@ Looking forward to your prompt response.`;
               </div>
             )}
 
-            {/* Delivery Channel Picker */}
+            {/* Delivery Channel Notice (Strict Yahoo / Personal SMTP Only) */}
             <div>
               <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
                 SMTP Delivery Route:
               </label>
-              <select
-                value={deliveryChannel}
-                onChange={(e) => setDeliveryChannel(e.target.value)}
-                disabled={isSendingJd}
-                style={{
-                  width: '100%',
-                  padding: '8px 12px',
-                  fontSize: '12.5px',
-                  border: '1px solid #CBD5E1',
-                  borderRadius: '6px',
-                  backgroundColor: '#F8FAFC',
-                  color: '#0F172A'
-                }}
-              >
-                <option value="auto">Smart Auto-Relay (Personal Mailbox -&gt; Auto-Switch to SmartHire Hostinger Relay if Rate-Limited)</option>
-                <option value="hostinger">SmartHire Official Relay (Recommended for 15+ Bulk Outreach · Reply-To: {accountEmail})</option>
-                <option value="personal">Personal Mailbox Only ({accountEmail})</option>
-              </select>
+              <div style={{
+                padding: '8px 12px',
+                fontSize: '12.5px',
+                border: '1px solid #CBD5E1',
+                borderRadius: '6px',
+                backgroundColor: '#F8FAFC',
+                color: '#0F172A',
+                fontWeight: 600
+              }}>
+                Yahoo / Personal Mailbox Only ({accountEmail && !accountEmail.toLowerCase().includes('smarthireus.com') ? accountEmail : 'omkesh@coolsofttech.com'})
+              </div>
             </div>
 
             {/* Subject */}

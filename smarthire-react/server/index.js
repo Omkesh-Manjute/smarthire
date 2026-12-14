@@ -12899,6 +12899,57 @@ function resolveDefaultSmtpHost(cfg = {}, email = '') {
   return 'smtp.mail.yahoo.com';
 }
 
+function isSystemNotificationMailbox(email = '') {
+  const clean = String(email || '').toLowerCase().trim();
+  return clean.endsWith('@smarthireus.com') || clean.endsWith('@praximinds.com') || clean.includes('hostinger');
+}
+
+// Resolves strict Yahoo / recruiter-mailbox SMTP credentials for ALL recruiter emails (never Hostinger/support@smarthireus.com)
+function resolveRecruiterYahooConfig(recruiterEmail = '') {
+  loadEmailConfigs();
+  const clean = String(recruiterEmail || '').toLowerCase().trim();
+  const fallbackYahooEmail = 'omkesh@coolsofttech.com';
+  const requestedCfg = (!isSystemNotificationMailbox(clean) && clean) ? getRecruiterEmailConfig(clean) : null;
+  const requestedFrom = String(requestedCfg?.fromEmail || clean || '').toLowerCase().trim();
+  const requestedPass = String(requestedCfg?.appPassword || (requestedFrom === fallbackYahooEmail ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || process.env.COOLSOFT_PASS || '') : '')).replace(/\s+/g, '');
+
+  if (requestedCfg && requestedPass && !isSystemNotificationMailbox(requestedFrom) && String(requestedCfg.provider || '').toLowerCase() !== 'hostinger') {
+    const port = parseInt(requestedCfg.smtpPort || process.env.EMAIL_PORT || '465');
+    return {
+      recruiterEmail: clean || requestedFrom,
+      fromEmail: requestedFrom,
+      appPassword: requestedPass,
+      smtpHost: resolveDefaultSmtpHost(requestedCfg, requestedFrom),
+      port,
+      isSecure: requestedCfg.security === 'SSL' || port === 465,
+      imapHost: requestedCfg.imapHost || 'imap.mail.yahoo.com',
+      imapPort: parseInt(requestedCfg.imapPort || '993'),
+      displayName: (requestedCfg.displayName || '').replace(/\s*\(SmartHire\)/gi, '').trim(),
+      signature: requestedCfg.signature || '',
+      cfg: requestedCfg,
+      usingFallbackYahoo: false
+    };
+  }
+
+  const omkeshCfg = getRecruiterEmailConfig(fallbackYahooEmail) || emailConfigsStore[fallbackYahooEmail] || {};
+  const omkeshPass = String(omkeshCfg?.appPassword || process.env.EMAIL_PASS || process.env.SMTP_PASS || process.env.COOLSOFT_PASS || 'ykbmemlfgywcjrbo').replace(/\s+/g, '');
+  const port = parseInt(omkeshCfg?.smtpPort || process.env.EMAIL_PORT || '465');
+  return {
+    recruiterEmail: (clean && !isSystemNotificationMailbox(clean)) ? clean : fallbackYahooEmail,
+    fromEmail: fallbackYahooEmail,
+    appPassword: omkeshPass,
+    smtpHost: resolveDefaultSmtpHost(omkeshCfg, fallbackYahooEmail),
+    port,
+    isSecure: omkeshCfg?.security === 'SSL' || port === 465,
+    imapHost: omkeshCfg?.imapHost || 'imap.mail.yahoo.com',
+    imapPort: parseInt(omkeshCfg?.imapPort || '993'),
+    displayName: (omkeshCfg?.displayName || 'Omkesh Manjute').replace(/\s*\(SmartHire\)/gi, '').trim(),
+    signature: omkeshCfg?.signature || '',
+    cfg: omkeshCfg,
+    usingFallbackYahoo: Boolean(clean && clean !== fallbackYahooEmail)
+  };
+}
+
 function getConfiguredHostingerRelays() {
   loadEmailConfigs();
   const candidates = [
@@ -12979,7 +13030,7 @@ function getPooledRecruiterTransporter(nodemailer, host, port, isSecure, user, p
   return transporter;
 }
 
-// POST send email via recruiter's configured SMTP (with automatic fallback to default support@smarthireus.com)
+// POST send email strictly via recruiter's configured Yahoo / personal SMTP (never support@smarthireus.com)
 function formatFallbackEmailContent(origText, origHtml, recName, recEmail) {
   let fText = origText || '';
   let fHtml = origHtml || '';
@@ -13050,26 +13101,19 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
     });
   }
 
-  loadEmailConfigs();
-  const cfg = getRecruiterEmailConfig(cleanRecruiterEmail) || {};
-  const cleanedRecruiterPass = (cfg.appPassword || (cleanRecruiterEmail === 'omkesh@coolsofttech.com' ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || '') : '')).replace(/\s+/g, '');
+  const yahooResolved = resolveRecruiterYahooConfig(cleanRecruiterEmail);
+  const cfg = yahooResolved.cfg || {};
+  const fromEmail = yahooResolved.fromEmail;
+  const cleanedRecruiterPass = yahooResolved.appPassword;
 
-  // Default fallback credentials: support@smarthireus.com via Hostinger (smtp.hostinger.com:465 SSL)
-  const defaultSenderEmail = 'support@smarthireus.com';
-  const defaultHostingerCfg = (typeof emailConfigsStore !== 'undefined' && emailConfigsStore[defaultSenderEmail]) ? emailConfigsStore[defaultSenderEmail] : null;
-  const defaultHostingerPass = (defaultHostingerCfg?.appPassword || process.env.SUPPORT_EMAIL_PASS || process.env.HOSTINGER_PASS || 'Praximinds@1994').replace(/\s+/g, '');
-  const defaultHostingerHost = defaultHostingerCfg?.smtpHost || process.env.SUPPORT_SMTP_HOST || 'smtp.hostinger.com';
-  const defaultHostingerPort = parseInt(defaultHostingerCfg?.smtpPort || process.env.SUPPORT_SMTP_PORT || '465');
-  const defaultHostingerSecure = defaultHostingerCfg?.security === 'SSL' || defaultHostingerPort === 465;
-
-  // Secondary fallback credentials: omkesh@coolsofttech.com via Yahoo
+  // Secondary Yahoo mailbox (omkesh@coolsofttech.com) ONLY if another recruiter's own Yahoo password failed (never Hostinger/support@smarthireus.com)
   const secondarySenderEmail = 'omkesh@coolsofttech.com';
   const secondaryCfg = (typeof emailConfigsStore !== 'undefined' && emailConfigsStore[secondarySenderEmail]) ? emailConfigsStore[secondarySenderEmail] : null;
-  const secondaryPass = (secondaryCfg?.appPassword || process.env.EMAIL_PASS || process.env.COOLSOFT_PASS || 'ykbmemlfgywcjrbo').replace(/\s+/g, '');
+  const secondaryPass = (secondaryCfg?.appPassword || process.env.EMAIL_PASS || process.env.SMTP_PASS || process.env.COOLSOFT_PASS || 'ykbmemlfgywcjrbo').replace(/\s+/g, '');
 
   const senderDisplayName = recruiterName 
     ? `${recruiterName}` 
-    : (cfg.displayName ? `${cfg.displayName}` : 'SmartHire Team');
+    : (yahooResolved.displayName || cfg.displayName || 'Technical Recruiter');
   const defaultSmartHireSig = `With Regards,\n${recruiterName || cfg.displayName || 'Technical Recruiter'}\nSmartHire Team | https://smarthireus.com`;
   const activeSig = (cfg.signature && !cfg.signature.includes('COOLSOFT')) ? cfg.signature : defaultSmartHireSig;
   const bodyAlreadyHasSig = (body || '').includes('Regards') || (body || '').includes('SmartHire') || (body || '').includes('COOLSOFT');
@@ -13078,12 +13122,14 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
   const htmlAlreadyHasSig = (html || '').includes('Regards') || (html || '').includes('SmartHire') || (html || '').includes('COOLSOFT');
   const htmlSignature = (!htmlAlreadyHasSig && activeSig) ? `<br><br>--<br>${activeSig.replace(/\n/g, '<br>')}` : '';
 
-  const actualReplyTo = replyTo || cleanRecruiterEmail;
+  const actualReplyTo = (replyTo && !isSystemNotificationMailbox(replyTo))
+    ? replyTo
+    : (!isSystemNotificationMailbox(cleanRecruiterEmail) ? cleanRecruiterEmail : fromEmail);
   const toRecipient = Array.isArray(to) ? to.join(', ') : to;
 
   let sentSuccessfully = false;
   let dispatchedFrom = '';
-  let usingFallback = false;
+  let usingFallback = yahooResolved.usingFallbackYahoo;
   let lastErrorMsg = '';
 
   try {
@@ -13093,17 +13139,29 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
       return res.json({ success: false, message: 'Email service not available on this server' });
     }
 
-    // 1. Attempt using recruiter's own configured SMTP credentials if available & not in temporary cooldown
-    const fromEmail = cfg.fromEmail || cleanRecruiterEmail;
+    const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
+    // 1. Dispatch strictly via Yahoo / recruiter's personal mailbox (NEVER Hostinger/support@smarthireus.com)
     const cooldownMs = getSmtpCooldownRemainingMs(fromEmail);
     if (cleanedRecruiterPass && cooldownMs === 0) {
-      const smtpHost = resolveDefaultSmtpHost(cfg, fromEmail);
-      const port = parseInt(cfg.smtpPort || '465');
-      const isSecure = cfg.security === 'SSL' || port === 465;
+      const smtpHost = yahooResolved.smtpHost;
+      const port = yahooResolved.port;
+      const isSecure = yahooResolved.isSecure;
+      const cleanDisplayName = (senderDisplayName || '').replace(/\s*\(SmartHire\)/gi, '').replace(/\s*SmartHire/gi, '').trim() || 'Recruiter';
 
-      try {
-        const transporter = getPooledRecruiterTransporter(nodemailer, smtpHost, port, isSecure, fromEmail, cleanedRecruiterPass);
-        const cleanDisplayName = (senderDisplayName || '').replace(/\s*\(SmartHire\)/gi, '').replace(/\s*SmartHire/gi, '').trim() || 'Recruiter';
+      const sendViaYahoo = async (useFreshConn = false) => {
+        const transporter = useFreshConn
+          ? createTransport({
+              host: smtpHost,
+              port,
+              secure: isSecure,
+              auth: { user: fromEmail, pass: cleanedRecruiterPass },
+              tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+              connectionTimeout: 10000,
+              greetingTimeout: 10000,
+              socketTimeout: 15000
+            })
+          : getPooledRecruiterTransporter(nodemailer, smtpHost, port, isSecure, fromEmail, cleanedRecruiterPass);
+
         await transporter.sendMail({
           from: `"${cleanDisplayName}" <${fromEmail}>`,
           to: toRecipient,
@@ -13112,18 +13170,24 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
           text: (body || '') + emailSignature,
           html: html ? (html + htmlSignature) : undefined
         });
+        if (useFreshConn) {
+          try { transporter.close(); } catch (_) {}
+        }
+      };
 
+      try {
+        await sendViaYahoo(false);
         sentSuccessfully = true;
         dispatchedFrom = fromEmail;
 
-        // Automatically append to Yahoo IMAP "Sent" folder in background so it appears in Yahoo webmail
+        // Automatically append to IMAP "Sent" folder in background (skipped for Yahoo since SMTP saves natively)
         import('./jobs-ingestion/email-imap-scraper.js').then(({ appendEmailToSentFolder }) => {
           appendEmailToSentFolder({
-            host: cfg.imapHost || 'imap.mail.yahoo.com',
-            port: parseInt(cfg.imapPort) || 993,
+            host: yahooResolved.imapHost || 'imap.mail.yahoo.com',
+            port: yahooResolved.imapPort || 993,
             user: fromEmail,
             password: cleanedRecruiterPass,
-            from: `"${senderDisplayName}" <${fromEmail}>`,
+            from: `"${cleanDisplayName}" <${fromEmail}>`,
             to,
             subject,
             text: (body || '') + emailSignature,
@@ -13131,20 +13195,32 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
           }).catch(e => console.warn('Background append to Sent notice:', e.message));
         }).catch(() => {});
       } catch (recruiterErr) {
-        console.warn(`[RecruiterEmail] Failed sending via recruiter ${cleanRecruiterEmail}: ${recruiterErr.message}. Automatically falling back to Hostinger relay...`);
+        console.warn(`[RecruiterEmail] Yahoo/SMTP error via ${fromEmail}: ${recruiterErr.message}`);
         lastErrorMsg = recruiterErr.message;
         evictSmtpTransportersForEmail(fromEmail);
-        if (isSmtpBurstOrAuthLock(recruiterErr.message)) {
+        if (isSmtpAuthLockOnly(recruiterErr.message)) {
           markSmtpCooldown(fromEmail);
+        } else {
+          // Single fresh-connection retry after short pause for transient socket/throttle hiccup
+          try {
+            await new Promise(r => setTimeout(r, 2500));
+            await sendViaYahoo(true);
+            sentSuccessfully = true;
+            dispatchedFrom = fromEmail;
+            lastErrorMsg = '';
+          } catch (retryErr) {
+            lastErrorMsg = retryErr.message;
+            console.warn(`[RecruiterEmail] Retry via ${fromEmail} failed: ${retryErr.message}`);
+          }
         }
       }
     } else if (cooldownMs > 0) {
-      console.log(`[RecruiterEmail] ${fromEmail} is in SMTP cooldown (${Math.ceil(cooldownMs / 60000)}m remaining). Routing cleanly through Hostinger relay...`);
+      lastErrorMsg = `Yahoo auth temporarily rate-limited for ${fromEmail} (${Math.ceil(cooldownMs / 60000)}m remaining).`;
     } else {
-      console.log(`[RecruiterEmail] Recruiter ${cleanRecruiterEmail} has not configured SMTP credentials. Routing automatically through default ${defaultSenderEmail}...`);
+      lastErrorMsg = `Yahoo SMTP credentials not configured for ${fromEmail}.`;
     }
 
-    // 2. If recruiter has no config, is in cooldown, or their SMTP failed, dispatch via configured Hostinger relays
+    // 2. Fallback ONLY to primary Yahoo (omkesh@coolsofttech.com) if another recruiter's own mailbox failed (NEVER Hostinger)
     const { fText: fallbackBody, fHtml: fallbackHtml } = formatFallbackEmailContent(
       (body || '') + emailSignature,
       html ? (html + htmlSignature) : '',
@@ -13152,58 +13228,9 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
       actualReplyTo
     );
 
-    if (!sentSuccessfully) {
-      const hostingerRelays = getConfiguredHostingerRelays();
-      if (hostingerRelays.length === 0 && defaultHostingerPass) {
-        hostingerRelays.push({
-          email: defaultSenderEmail,
-          pass: defaultHostingerPass,
-          host: defaultHostingerHost,
-          port: defaultHostingerPort,
-          secure: defaultHostingerSecure
-        });
-      }
-      const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
-      for (const relay of hostingerRelays) {
-        try {
-          console.log(`[RecruiterEmail] Dispatching via Hostinger SMTP (${relay.email} on ${relay.host}:${relay.port}) for ${cleanRecruiterEmail}...`);
-          const fallbackTransporter = createTransport({
-            host: relay.host,
-            port: relay.port,
-            secure: relay.secure,
-            auth: { user: relay.email, pass: relay.pass },
-            tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-            connectionTimeout: 10000,
-            greetingTimeout: 10000,
-            socketTimeout: 15000
-          });
-
-          await fallbackTransporter.sendMail({
-            from: `"SmartHire Team" <${relay.email}>`,
-            to: toRecipient,
-            replyTo: actualReplyTo,
-            subject,
-            text: fallbackBody,
-            html: fallbackHtml ? fallbackHtml : undefined
-          });
-
-          sentSuccessfully = true;
-          dispatchedFrom = relay.email;
-          usingFallback = true;
-          console.log(`[RecruiterEmail] Successfully dispatched email to ${toRecipient} via Hostinger ${relay.email} (SmartHire Team)`);
-          break;
-        } catch (hostingerErr) {
-          console.warn(`[RecruiterEmail] Hostinger relay (${relay.email}) failed (${hostingerErr.message}). Trying next relay...`);
-          lastErrorMsg = hostingerErr.message;
-        }
-      }
-    }
-
-    // 3. Secondary fallback to Yahoo (omkesh@coolsofttech.com) only if Hostinger relays failed and Yahoo isn't locked
     if (!sentSuccessfully && secondaryPass && secondarySenderEmail !== fromEmail && getSmtpCooldownRemainingMs(secondarySenderEmail) === 0) {
       try {
-        console.log(`[RecruiterEmail] Dispatching via secondary Yahoo SMTP for ${cleanRecruiterEmail}...`);
-        const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
+        console.log(`[RecruiterEmail] Dispatching via CoolSoft Yahoo SMTP (${secondarySenderEmail}) for ${cleanRecruiterEmail}...`);
         const secondaryTransporter = createTransport({
           host: 'smtp.bizmail.yahoo.com',
           port: 465,
@@ -13214,20 +13241,21 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
         });
 
         await secondaryTransporter.sendMail({
-          from: `"SmartHire Team" <${secondarySenderEmail}>`,
+          from: `"${(senderDisplayName || 'Omkesh Manjute').replace(/\s*\(SmartHire\)/gi, '').trim()}" <${secondarySenderEmail}>`,
           to: toRecipient,
           replyTo: actualReplyTo,
           subject,
           text: fallbackBody,
           html: fallbackHtml ? fallbackHtml : undefined
         });
+        try { secondaryTransporter.close(); } catch (_) {}
 
         sentSuccessfully = true;
         dispatchedFrom = secondarySenderEmail;
         usingFallback = true;
-        console.log(`[RecruiterEmail] Successfully dispatched email to ${toRecipient} via secondary ${secondarySenderEmail} (SmartHire Team)`);
+        console.log(`[RecruiterEmail] Successfully dispatched email to ${toRecipient} via Yahoo ${secondarySenderEmail}`);
       } catch (secondaryErr) {
-        console.error(`[RecruiterEmail] Secondary fallback also failed: ${secondaryErr.message}`);
+        console.error(`[RecruiterEmail] CoolSoft Yahoo fallback failed: ${secondaryErr.message}`);
         lastErrorMsg = secondaryErr.message;
       }
     }
@@ -13239,9 +13267,7 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
 
       return res.json({ 
         success: true, 
-        message: usingFallback
-          ? `Job Description sent successfully to ${toRecipient} (dispatched via support@smarthireus.com)`
-          : `Email sent successfully from ${dispatchedFrom}`,
+        message: `Email sent successfully from ${dispatchedFrom}`,
         dispatchedFrom,
         usingFallback,
         remainingCredits: updatedCredits?.remainingCredits ?? 999999
@@ -13250,7 +13276,7 @@ app.post('/api/recruiter/send-email', express.json(), async (req, res) => {
       recentEmailSendsMap.delete(dedupKey);
       return res.json({ 
         success: false, 
-        message: `Failed to deliver email: ${lastErrorMsg || 'All SMTP dispatch channels failed.'}` 
+        message: `Failed to deliver via Yahoo SMTP: ${lastErrorMsg || 'SMTP credentials unavailable or rejected.'}` 
       });
     }
   } catch(err) {
@@ -13351,7 +13377,7 @@ app.post('/api/recruiter/test-email', express.json(), async (req, res) => {
     let friendlyMessage = err.message;
     if (/AUTH005|Too many bad auth/i.test(err.message || '')) {
       markSmtpCooldown(cfg.fromEmail);
-      friendlyMessage = 'Yahoo temporarily rate-limited login attempts (#AUTH005). Outbound SmartHire emails will automatically route through SmartHire Hostinger Relay while Yahoo resets (~15 mins).';
+      friendlyMessage = 'Yahoo temporarily rate-limited login attempts (#AUTH005). Please wait ~10-15 minutes before retrying Yahoo SMTP.';
     } else if (err.code === 'EAUTH' || err.message.includes('Invalid login') || err.message.includes('Username and Password not accepted') || err.message.includes('credential')) {
       friendlyMessage = 'Authentication failed: Invalid credentials. For Yahoo or Gmail, you MUST generate an App Password (not your normal password). In Yahoo: Account Security > Generate App Password.';
     } else if (err.code === 'ETIMEDOUT' || err.message.includes('timed out') || err.code === 'ECONNREFUSED') {
@@ -15537,7 +15563,7 @@ setInterval(async () => {
 }, 30 * 60 * 1000);
 
 // POST /api/recruiter/send-direct-email
-// Sends email from recruiter's configured SMTP with automatic Hostinger SmartHire Relay fallback
+// Sends email strictly via recruiter's Yahoo / personal SMTP (NEVER routes through Hostinger/support@smarthireus.com)
 app.post('/api/recruiter/send-direct-email', express.json(), async (req, res) => {
   const { recruiterEmail, to, cc, bcc, subject, body, message, html, htmlBody, candidateName, candidateId, replyTo } = req.body || {};
 
@@ -15550,15 +15576,19 @@ app.post('/api/recruiter/send-direct-email', express.json(), async (req, res) =>
       if (decoded?.email) resolvedRecruiterEmail = String(decoded.email).toLowerCase().trim();
     } catch (_) {}
   }
-  if (!resolvedRecruiterEmail) resolvedRecruiterEmail = 'omkesh@coolsofttech.com';
+  if (!resolvedRecruiterEmail || isSystemNotificationMailbox(resolvedRecruiterEmail)) {
+    resolvedRecruiterEmail = 'omkesh@coolsofttech.com';
+  }
 
-  loadEmailConfigs();
-  const cfg = getRecruiterEmailConfig(resolvedRecruiterEmail) || getRecruiterEmailConfig('omkesh@coolsofttech.com') || {};
+  const yahooResolved = resolveRecruiterYahooConfig(resolvedRecruiterEmail);
+  const cfg = yahooResolved.cfg || {};
 
-  const senderEmail = (cfg.fromEmail || resolvedRecruiterEmail || 'omkesh@coolsofttech.com').toLowerCase().trim();
-  const senderName = (cfg.displayName || 'Omkesh Manjute').replace(/\s*\(SmartHire\)/gi, '').trim() || 'SmartHire Recruiter';
+  const senderEmail = yahooResolved.fromEmail;
+  const senderName = (yahooResolved.displayName || 'Omkesh Manjute').replace(/\s*\(SmartHire\)/gi, '').trim() || 'Recruiter';
   const senderSignature = (cfg.signature && !cfg.signature.includes('COOLSOFT')) ? cfg.signature : `With Regards,\n${senderName}\nSmartHire Team | https://smarthireus.com`;
-  const actualReplyTo = replyTo || senderEmail;
+  const actualReplyTo = (replyTo && !isSystemNotificationMailbox(replyTo))
+    ? replyTo
+    : (!isSystemNotificationMailbox(resolvedRecruiterEmail) ? resolvedRecruiterEmail : senderEmail);
 
   const incomingBody = body || message || '';
   if (!to || !subject || (!incomingBody && !html && !htmlBody)) {
@@ -15615,53 +15645,57 @@ app.post('/api/recruiter/send-direct-email', express.json(), async (req, res) =>
 
   let serverDispatched = false;
   let dispatchedFrom = senderEmail;
-  let usingRelay = false;
+  const usingRelay = false;
   let serverError = null;
 
-  const appPassword = String(cfg.appPassword || (senderEmail === 'omkesh@coolsofttech.com' ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || '') : '')).replace(/\s+/g, '');
-  const smtpHost = resolveDefaultSmtpHost(cfg, senderEmail);
-  const port = parseInt(cfg.smtpPort || process.env.EMAIL_PORT || '465');
-  const isSecure = cfg.security === 'SSL' || port === 465;
+  const appPassword = yahooResolved.appPassword;
+  const smtpHost = yahooResolved.smtpHost;
+  const port = yahooResolved.port;
+  const isSecure = yahooResolved.isSecure;
 
   const nodemailer = await import('nodemailer').catch(() => null);
   if (nodemailer) {
     const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
 
-    // 1. Try recruiter's primary configured SMTP if password exists & not in temporary cooldown
+    const sendDirectOnce = async () => {
+      const transporter = createTransport({
+        host: smtpHost,
+        port,
+        secure: isSecure,
+        auth: { user: senderEmail, pass: appPassword },
+        tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000
+      });
+
+      const mailOptions = {
+        from: `"${senderName}" <${senderEmail}>`,
+        to,
+        replyTo: actualReplyTo,
+        subject,
+        text: fullBody
+      };
+      if (fullHtml) mailOptions.html = fullHtml;
+      if (cc && cc.trim()) mailOptions.cc = cc.trim();
+      if (bcc && bcc.trim()) mailOptions.bcc = bcc.trim();
+
+      await transporter.sendMail(mailOptions);
+      try { transporter.close(); } catch (_) {}
+    };
+
+    // 1. Dispatch strictly via Yahoo / recruiter's personal SMTP (NEVER Hostinger/support@smarthireus.com)
     if (appPassword && smtpHost && getSmtpCooldownRemainingMs(senderEmail) === 0) {
       try {
-        const transporter = createTransport({
-          host: smtpHost,
-          port: port,
-          secure: isSecure,
-          auth: { user: senderEmail, pass: appPassword },
-          tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-          connectionTimeout: 10000,
-          greetingTimeout: 10000,
-          socketTimeout: 15000
-        });
-
-        const mailOptions = {
-          from: `"${senderName}" <${senderEmail}>`,
-          to,
-          replyTo: actualReplyTo,
-          subject,
-          text: fullBody
-        };
-        if (fullHtml) mailOptions.html = fullHtml;
-        if (cc && cc.trim()) mailOptions.cc = cc.trim();
-        if (bcc && bcc.trim()) mailOptions.bcc = bcc.trim();
-
-        await transporter.sendMail(mailOptions);
-        transporter.close();
+        await sendDirectOnce();
         serverDispatched = true;
         dispatchedFrom = senderEmail;
 
-        // Automatically append to IMAP "Sent" folder in background
+        // Automatically append to IMAP "Sent" folder in background (skipped for Yahoo since SMTP saves natively)
         import('./jobs-ingestion/email-imap-scraper.js').then(({ appendEmailToSentFolder }) => {
           appendEmailToSentFolder({
-            host: cfg.imapHost || 'imap.mail.yahoo.com',
-            port: parseInt(cfg.imapPort) || 993,
+            host: yahooResolved.imapHost || 'imap.mail.yahoo.com',
+            port: yahooResolved.imapPort || 993,
             user: senderEmail,
             password: appPassword,
             from: `"${senderName}" <${senderEmail}>`,
@@ -15673,56 +15707,26 @@ app.post('/api/recruiter/send-direct-email', express.json(), async (req, res) =>
       } catch (err) {
         serverError = err.message;
         evictSmtpTransportersForEmail(senderEmail);
-        if (isSmtpBurstOrAuthLock(err.message)) {
+        if (isSmtpAuthLockOnly(err.message)) {
           markSmtpCooldown(senderEmail);
+        } else {
+          // Single retry after 2.5s on transient socket/rate hiccup via Yahoo
+          try {
+            await new Promise(r => setTimeout(r, 2500));
+            await sendDirectOnce();
+            serverDispatched = true;
+            dispatchedFrom = senderEmail;
+            serverError = null;
+          } catch (retryErr) {
+            serverError = retryErr.message;
+            console.warn(`[DirectEmail] Yahoo retry (${senderEmail}) failed: ${retryErr.message}`);
+          }
         }
-        console.warn(`[DirectEmail] Primary SMTP (${senderEmail}) failed: ${err.message}. Trying Hostinger SmartHire Relay...`);
       }
     } else if (getSmtpCooldownRemainingMs(senderEmail) > 0) {
-      serverError = `${senderEmail} is temporarily rate-limited by Yahoo`;
-      console.log(`[DirectEmail] ${senderEmail} in SMTP cooldown; routing directly via Hostinger SmartHire Relay.`);
-    }
-
-    // 2. Automatic fallback to configured Hostinger relays (support@smarthireus.com / support@praximinds.com)
-    if (!serverDispatched) {
-      const relays = getConfiguredHostingerRelays();
-      for (const relay of relays) {
-        try {
-          const relayTransporter = createTransport({
-            host: relay.host,
-            port: relay.port,
-            secure: relay.secure,
-            auth: { user: relay.email, pass: relay.pass },
-            tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-            connectionTimeout: 10000,
-            greetingTimeout: 10000,
-            socketTimeout: 15000
-          });
-
-          const mailOptions = {
-            from: `"${senderName} (SmartHire)" <${relay.email}>`,
-            to,
-            replyTo: actualReplyTo,
-            subject,
-            text: fullBody
-          };
-          if (fullHtml) mailOptions.html = fullHtml;
-          if (cc && cc.trim()) mailOptions.cc = cc.trim();
-          if (bcc && bcc.trim()) mailOptions.bcc = bcc.trim();
-
-          await relayTransporter.sendMail(mailOptions);
-          relayTransporter.close();
-          serverDispatched = true;
-          dispatchedFrom = relay.email;
-          usingRelay = true;
-          serverError = null;
-          console.log(`[DirectEmail] Successfully dispatched to ${to} via Hostinger relay ${relay.email} (Reply-To: ${actualReplyTo})`);
-          break;
-        } catch (relayErr) {
-          serverError = relayErr.message;
-          console.warn(`[DirectEmail] Hostinger relay ${relay.email} failed: ${relayErr.message}`);
-        }
-      }
+      serverError = `${senderEmail} is temporarily auth-locked by Yahoo (#AUTH005). Please retry shortly.`;
+    } else {
+      serverError = `Yahoo SMTP credentials not configured for ${senderEmail}. Please update App Password in Settings.`;
     }
   } else {
     serverError = 'Nodemailer is not available on this server';
@@ -15768,16 +15772,14 @@ app.post('/api/recruiter/send-direct-email', express.json(), async (req, res) =>
   res.json({
     success: true,
     serverDispatched: true,
-    usingRelay,
+    usingRelay: false,
     dispatchedFrom,
     senderEmail: dispatchedFrom,
     replyTo: actualReplyTo,
     senderName,
     mailtoUrl,
-    message: usingRelay
-      ? `Email sent to ${to} via SmartHire Relay (${dispatchedFrom}, Reply-To: ${actualReplyTo})`
-      : `Email successfully sent to ${to} directly from ${dispatchedFrom}!`,
-    serverNotice: usingRelay ? `Primary mailbox temporarily rate-limited; auto-delivered via ${dispatchedFrom}` : null
+    message: `Email successfully sent to ${to} directly from ${dispatchedFrom}!`,
+    serverNotice: null
   });
 });
 
@@ -16372,10 +16374,10 @@ async function getOrCreatePersistentSmtp(fromEmail, pass, host, port) {
   return pool;
 }
 
-// POST /api/contacts/batch-send-jd - Send Job Description outreach to selected contacts
+// POST /api/contacts/batch-send-jd - Send Job Description outreach strictly via Yahoo / personal SMTP
 app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
   try {
-    const { recipients, subject, body, html, recruiterEmail, recruiterName, jobTitle, deliveryChannel = 'auto' } = req.body;
+    const { recipients, subject, body, html, recruiterEmail, recruiterName, jobTitle } = req.body;
     if (!recipients || !Array.isArray(recipients) || recipients.length === 0) {
       return res.status(400).json({ success: false, message: 'Recipients list is required' });
     }
@@ -16384,60 +16386,32 @@ app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
     }
 
     const cleanRecruiterEmail = String(recruiterEmail || 'omkesh@coolsofttech.com').toLowerCase().trim();
-    loadEmailConfigs();
-    const cfg = getRecruiterEmailConfig(cleanRecruiterEmail) || {};
-    const rawRecruiterName = recruiterName || cfg.displayName || 'Omkesh';
+    const yahooResolved = resolveRecruiterYahooConfig(cleanRecruiterEmail);
+    const rawRecruiterName = recruiterName || yahooResolved.displayName || 'Omkesh';
     const cleanRecruiterName = rawRecruiterName.replace(/\s*\(SmartHire\)/gi, '').replace(/\s*SmartHire/gi, '').trim() || 'Omkesh';
-    const cleanedRecruiterPass = (cfg.appPassword || (cleanRecruiterEmail === 'omkesh@coolsofttech.com' ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || '') : '')).replace(/\s+/g, '');
+    const cleanedRecruiterPass = yahooResolved.appPassword;
+    const fromEmail = yahooResolved.fromEmail;
+    const smtpHost = yahooResolved.smtpHost;
+    const port = yahooResolved.port;
+    const actualReplyTo = !isSystemNotificationMailbox(cleanRecruiterEmail) ? cleanRecruiterEmail : fromEmail;
 
-    const fromEmail = (cfg.fromEmail || cleanRecruiterEmail).toLowerCase().trim();
-    const smtpHost = resolveDefaultSmtpHost(cfg, fromEmail);
-    const port = parseInt(cfg.smtpPort || '465');
-
-    const relays = getConfiguredHostingerRelays();
-    const allowFailover = deliveryChannel !== 'personal';
-    const personalCooldownMs = getSmtpCooldownRemainingMs(fromEmail);
-    const hasPersonalCreds = Boolean(cleanedRecruiterPass);
-
-    if (deliveryChannel === 'personal' && !hasPersonalCreds) {
+    if (!cleanedRecruiterPass) {
       return res.status(400).json({
         success: false,
-        message: `SMTP credentials not configured for ${cleanRecruiterEmail}. Please check email settings in ATS.`
-      });
-    }
-    if (!hasPersonalCreds && relays.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: `No working SMTP credentials or SmartHire Hostinger Relay configured on server.`
+        message: `Yahoo SMTP credentials not configured for ${fromEmail}. Please check email settings in ATS.`
       });
     }
 
-    // Decide initial transport mode
-    let mode = 'personal';
-    let relayIdx = 0;
-    let channelNotice = '';
-    if (deliveryChannel === 'hostinger' || (!hasPersonalCreds && relays.length > 0)) {
-      mode = 'hostinger';
-    } else if (deliveryChannel === 'auto' && personalCooldownMs > 0 && relays.length > 0) {
-      mode = 'hostinger';
-      channelNotice = `Primary Yahoo mailbox temporarily rate-limited; sending seamlessly via SmartHire Hostinger Relay (Reply-To: ${cleanRecruiterEmail}).`;
-      console.log(`[BatchSendJD] ${fromEmail} in cooldown (${Math.ceil(personalCooldownMs / 60000)}m). Starting batch directly on Hostinger relay.`);
-    }
-
-    if (mode === 'hostinger' && relays.length === 0) {
-      return res.status(400).json({
+    if (getSmtpCooldownRemainingMs(fromEmail) > 0) {
+      return res.status(429).json({
         success: false,
-        message: 'SmartHire Hostinger Relay is not configured on the server.'
+        message: `Yahoo mailbox ${fromEmail} is temporarily auth-locked (#AUTH005). Please wait ~${Math.ceil(getSmtpCooldownRemainingMs(fromEmail) / 60000)}m and retry.`
       });
     }
 
-    let activeTransporter = mode === 'hostinger'
-      ? await getOrCreatePersistentSmtp(relays[relayIdx].email, relays[relayIdx].pass, relays[relayIdx].host, relays[relayIdx].port)
-      : await getOrCreatePersistentSmtp(fromEmail, cleanedRecruiterPass, smtpHost, port);
-
-    let activeFromAddress = mode === 'hostinger'
-      ? `"${cleanRecruiterName} (SmartHire)" <${relays[relayIdx].email}>`
-      : `"${cleanRecruiterName}" <${fromEmail}>`;
+    let activeTransporter = await getOrCreatePersistentSmtp(fromEmail, cleanedRecruiterPass, smtpHost, port);
+    const activeFromAddress = `"${cleanRecruiterName}" <${fromEmail}>`;
+    const channelNotice = `Sending strictly from ${fromEmail} (Yahoo SMTP — saved in Yahoo Sent folder).`;
 
     const isStreaming = req.query.stream === 'true';
     if (isStreaming) {
@@ -16455,20 +16429,20 @@ app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
     let sentCount = 0;
     let failedCount = 0;
     const errors = [];
-    const channelsUsed = new Set([mode === 'hostinger' ? relays[relayIdx].email : fromEmail]);
+    const channelsUsed = new Set([fromEmail]);
 
     const sendSingleAttempt = async (transporter, fromAddr, toEmail, personalSubject, personalBody, personalHtml) => {
       return transporter.sendMail({
         from: fromAddr,
         to: toEmail,
-        replyTo: cleanRecruiterEmail,
+        replyTo: actualReplyTo,
         subject: personalSubject,
         text: personalBody,
         html: personalHtml
       });
     };
 
-    // Dispatch loop with controlled safe pacing & automatic Yahoo -> Hostinger failover
+    // Dispatch loop strictly on Yahoo SMTP with safe pacing & single fresh-connection retry on transient hiccups
     for (let i = 0; i < recipients.length; i++) {
       if (!isClientConnected) {
         console.log(`[BatchSendJD] Client disconnected midway at recipient ${i} of ${recipients.length}`);
@@ -16509,50 +16483,25 @@ app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
         await sendSingleAttempt(activeTransporter, activeFromAddress, toEmail, personalSubject, personalBody, personalHtml);
         sentCount++;
       } catch (sendErr) {
-        const firstErrMsg = sendErr.message || 'SMTP send failed';
-        console.warn(`[BatchSendJD] Error sending to ${toEmail} via ${mode === 'hostinger' ? relays[relayIdx].email : fromEmail}:`, firstErrMsg);
-        evictSmtpTransportersForEmail(mode === 'hostinger' ? relays[relayIdx].email : fromEmail);
+        const firstErrMsg = sendErr.message || 'Yahoo SMTP send failed';
+        console.warn(`[BatchSendJD] Error sending to ${toEmail} via ${fromEmail}:`, firstErrMsg);
+        evictSmtpTransportersForEmail(fromEmail);
 
         let recovered = false;
-
-        // Failover path 1: personal Yahoo/Bizmail hit 554 / #AUTH005 / connection drop -> failover to Hostinger relay
-        if (mode === 'personal' && allowFailover && relays.length > 0) {
-          if (isSmtpBurstOrAuthLock(firstErrMsg)) {
-            markSmtpCooldown(fromEmail);
-          }
-          mode = 'hostinger';
-          relayIdx = 0;
-          channelNotice = `Yahoo rate-limited primary mailbox (${firstErrMsg.slice(0, 60)}); switched seamlessly to SmartHire Hostinger Relay (${relays[relayIdx].email}).`;
-          console.log(`[BatchSendJD] Failover activated -> switching batch to Hostinger relay (${relays[relayIdx].email}) and retrying ${toEmail}...`);
+        if (!isSmtpAuthLockOnly(firstErrMsg)) {
+          await new Promise(resolve => setTimeout(resolve, 4000));
           try {
-            activeTransporter = await getOrCreatePersistentSmtp(relays[relayIdx].email, relays[relayIdx].pass, relays[relayIdx].host, relays[relayIdx].port);
-            activeFromAddress = `"${cleanRecruiterName} (SmartHire)" <${relays[relayIdx].email}>`;
-            channelsUsed.add(relays[relayIdx].email);
+            activeTransporter = await getOrCreatePersistentSmtp(fromEmail, cleanedRecruiterPass, smtpHost, port);
             await sendSingleAttempt(activeTransporter, activeFromAddress, toEmail, personalSubject, personalBody, personalHtml);
             sentCount++;
             recovered = true;
-          } catch (relayErr) {
-            itemError = relayErr.message || firstErrMsg;
-            evictSmtpTransportersForEmail(relays[relayIdx].email);
+          } catch (retryErr) {
+            itemError = retryErr.message || firstErrMsg;
+            evictSmtpTransportersForEmail(fromEmail);
           }
-        }
-
-        // Failover path 2: Hostinger relay #1 hit transient issue -> try Hostinger relay #2 if available
-        if (!recovered && mode === 'hostinger' && relayIdx + 1 < relays.length) {
-          relayIdx++;
-          console.log(`[BatchSendJD] Rotating to backup Hostinger relay (${relays[relayIdx].email}) and retrying ${toEmail}...`);
-          try {
-            activeTransporter = await getOrCreatePersistentSmtp(relays[relayIdx].email, relays[relayIdx].pass, relays[relayIdx].host, relays[relayIdx].port);
-            activeFromAddress = `"${cleanRecruiterName} (SmartHire)" <${relays[relayIdx].email}>`;
-            channelsUsed.add(relays[relayIdx].email);
-            await sendSingleAttempt(activeTransporter, activeFromAddress, toEmail, personalSubject, personalBody, personalHtml);
-            sentCount++;
-            recovered = true;
-            itemError = null;
-          } catch (backupErr) {
-            itemError = backupErr.message || firstErrMsg;
-            evictSmtpTransportersForEmail(relays[relayIdx].email);
-          }
+        } else {
+          markSmtpCooldown(fromEmail);
+          itemError = firstErrMsg;
         }
 
         if (!recovered) {
@@ -16560,15 +16509,8 @@ app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
           failedCount++;
           errors.push({ email: toEmail, name: toName, company: toCompany, error: itemError });
 
-          // Recreate clean transporter if only socket broke in personal mode
-          if (mode === 'personal' && !isSmtpAuthLockOnly(itemError)) {
-            activeTransporter = await getOrCreatePersistentSmtp(fromEmail, cleanedRecruiterPass, smtpHost, port);
-          }
-
-          const allRelaysExhausted = mode === 'hostinger' && relayIdx >= relays.length - 1 && isSmtpAuthLockOnly(itemError);
-          const personalOnlyFatal = mode === 'personal' && !allowFailover && isSmtpAuthLockOnly(itemError);
-          if (personalOnlyFatal || allRelaysExhausted) {
-            console.error(`[BatchSendJD] Aborting batch due to unrecoverable SMTP auth failure.`);
+          if (isSmtpAuthLockOnly(itemError)) {
+            console.error(`[BatchSendJD] Aborting batch due to Yahoo auth failure (${fromEmail}).`);
             if (isStreaming) {
               res.write(JSON.stringify({
                 type: 'progress',
@@ -16579,7 +16521,7 @@ app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
                 activeEmail: toEmail,
                 activeName: toName,
                 activeCompany: toCompany,
-                activeChannel: mode === 'hostinger' ? relays[relayIdx].email : fromEmail,
+                activeChannel: fromEmail,
                 channelNotice,
                 lastStatus: 'failed',
                 lastError: itemError
@@ -16600,17 +16542,16 @@ app.post('/api/contacts/batch-send-jd', express.json(), async (req, res) => {
           activeEmail: toEmail,
           activeName: toName,
           activeCompany: toCompany,
-          activeChannel: mode === 'hostinger' ? relays[relayIdx].email : fromEmail,
+          activeChannel: fromEmail,
           channelNotice,
           lastStatus: itemError ? 'failed' : 'sent',
           lastError: itemError
         }) + '\n');
       }
 
-      // Adaptive delay: Hostinger handles 850ms cleanly; Yahoo personal gets safer 2200ms pacing
+      // Gentle Yahoo pacing
       if (recipients.length > 1 && i < recipients.length - 1 && isClientConnected) {
-        const delayMs = mode === 'hostinger' ? 850 : 2200;
-        await new Promise(r => setTimeout(r, delayMs));
+        await new Promise(resolve => setTimeout(resolve, 2200));
       }
     }
 
@@ -17392,7 +17333,7 @@ app.post('/api/recruiter/ai-match-batch', express.json({ limit: '10mb' }), async
   }
 });
 
-// 5. POST /api/recruiter/monster/send-outreach
+// 5. POST /api/recruiter/monster/send-outreach (Strictly Yahoo / Recruiter Personal SMTP — Never Hostinger Relay)
 app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res) => {
   try {
     const { toEmail, candidateName, subject, emailBody, emailHtml, fromEmail: reqFromEmail } = req.body || {};
@@ -17400,119 +17341,90 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
       return res.status(400).json({ success: false, error: 'Recipient email and email body are required' });
     }
 
-    loadEmailConfigs();
     const recruiterEmail = (req.headers['x-recruiter-email'] || reqFromEmail || 'omkesh@coolsofttech.com').toLowerCase().trim();
-    const cfg = getRecruiterEmailConfig(recruiterEmail) || emailConfigsStore['omkesh@coolsofttech.com'] || {};
-    const fromEmail = (cfg.fromEmail || recruiterEmail || process.env.EMAIL_USER || 'omkesh@coolsofttech.com').toLowerCase().trim();
-    const cleanedPass = (cfg.appPassword || (fromEmail === 'omkesh@coolsofttech.com' ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || '') : '')).replace(/\s+/g, '');
-    const smtpHost = resolveDefaultSmtpHost(cfg, fromEmail);
-    const port = parseInt(cfg.smtpPort || process.env.EMAIL_PORT || '465');
-    const isSecure = cfg.security === 'SSL' || port === 465;
-    const senderDisplayName = (cfg.displayName || (recruiterEmail.split('@')[0] ? recruiterEmail.split('@')[0].toUpperCase() : 'Omkesh Manjute')).replace(/\s*\(SmartHire\)/gi, '').trim();
+    const yahooResolved = resolveRecruiterYahooConfig(recruiterEmail);
+    const fromEmail = yahooResolved.fromEmail;
+    const cleanedPass = yahooResolved.appPassword;
+    const smtpHost = yahooResolved.smtpHost;
+    const port = yahooResolved.port;
+    const isSecure = yahooResolved.isSecure;
+    const senderDisplayName = (yahooResolved.displayName || (recruiterEmail.split('@')[0] ? recruiterEmail.split('@')[0].toUpperCase() : 'Omkesh Manjute')).replace(/\s*\(SmartHire\)/gi, '').trim();
+    const replyToAddr = !isSystemNotificationMailbox(recruiterEmail) ? recruiterEmail : fromEmail;
 
     let sentViaSmtp = false;
-    let dispatchedFrom = fromEmail;
-    let usingRelay = false;
     let smtpError = null;
 
     const nodemailer = await import('nodemailer').catch(() => null);
-    if (nodemailer) {
+    if (nodemailer && cleanedPass) {
       const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
+      const sendViaYahooOnce = async () => {
+        const transporter = createTransport({
+          host: smtpHost,
+          port,
+          secure: isSecure,
+          auth: { user: fromEmail, pass: cleanedPass },
+          tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 15000
+        });
+        await transporter.sendMail({
+          from: `"${senderDisplayName}" <${fromEmail}>`,
+          to: toEmail,
+          replyTo: replyToAddr,
+          subject: subject || 'Immediate Opportunity',
+          text: emailBody || '',
+          html: emailHtml || undefined
+        });
+        try { transporter.close(); } catch (_) {}
+      };
 
-      // 1. Try primary configured SMTP if credentials exist and not in temporary cooldown
-      if (cleanedPass && getSmtpCooldownRemainingMs(fromEmail) === 0) {
+      if (getSmtpCooldownRemainingMs(fromEmail) === 0) {
         try {
-          const transporter = createTransport({
-            host: smtpHost,
-            port: port,
-            secure: isSecure,
-            auth: { user: fromEmail, pass: cleanedPass },
-            tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-            connectionTimeout: 10000,
-            greetingTimeout: 10000,
-            socketTimeout: 15000
-          });
-
-          await transporter.sendMail({
-            from: `"${senderDisplayName}" <${fromEmail}>`,
-            to: toEmail,
-            replyTo: fromEmail,
-            subject: subject || 'Immediate Opportunity',
-            text: emailBody || '',
-            html: emailHtml || undefined
-          });
-          transporter.close();
+          await sendViaYahooOnce();
           sentViaSmtp = true;
-          dispatchedFrom = fromEmail;
         } catch (mailErr) {
-          console.warn('[MonsterAPI] Primary SMTP send error:', mailErr.message);
+          console.warn('[MonsterAPI] Yahoo SMTP send error:', mailErr.message);
           smtpError = mailErr.message;
           evictSmtpTransportersForEmail(fromEmail);
-          if (isSmtpBurstOrAuthLock(mailErr.message)) {
+          if (isSmtpAuthLockOnly(mailErr.message)) {
             markSmtpCooldown(fromEmail);
+          } else {
+            try {
+              await new Promise(r => setTimeout(r, 2500));
+              await sendViaYahooOnce();
+              sentViaSmtp = true;
+              smtpError = null;
+            } catch (retryErr) {
+              smtpError = retryErr.message;
+            }
           }
         }
-      }
-
-      // 2. Automatic fallback to SmartHire Hostinger Relays
-      if (!sentViaSmtp) {
-        const relays = getConfiguredHostingerRelays();
-        for (const relay of relays) {
-          try {
-            const relayTransporter = createTransport({
-              host: relay.host,
-              port: relay.port,
-              secure: relay.secure,
-              auth: { user: relay.email, pass: relay.pass },
-              tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-              connectionTimeout: 10000,
-              greetingTimeout: 10000,
-              socketTimeout: 15000
-            });
-            await relayTransporter.sendMail({
-              from: `"${senderDisplayName} (SmartHire)" <${relay.email}>`,
-              to: toEmail,
-              replyTo: recruiterEmail,
-              subject: subject || 'Immediate Opportunity',
-              text: emailBody || '',
-              html: emailHtml || undefined
-            });
-            relayTransporter.close();
-            sentViaSmtp = true;
-            dispatchedFrom = relay.email;
-            usingRelay = true;
-            smtpError = null;
-            break;
-          } catch (relayErr) {
-            console.warn(`[MonsterAPI] Relay ${relay.email} failed:`, relayErr.message);
-            smtpError = relayErr.message;
-          }
-        }
+      } else {
+        smtpError = `${fromEmail} is temporarily auth-locked by Yahoo (#AUTH005). Please retry shortly.`;
       }
     }
 
     if (sentViaSmtp) {
       return res.json({
         success: true,
-        message: usingRelay
-          ? `Outreach email delivered to ${toEmail} via SmartHire Relay (${dispatchedFrom})!`
-          : `Outreach email delivered to ${toEmail} from ${dispatchedFrom}!`,
+        message: `Outreach email delivered to ${toEmail} from ${fromEmail}!`,
         deliveredVia: 'SMTP',
-        usingRelay,
-        from: dispatchedFrom
+        usingRelay: false,
+        from: fromEmail
       });
     }
 
     if (smtpError) {
       return res.status(500).json({
         success: false,
-        error: `SMTP Delivery Failed: ${smtpError}. Please check your App Password in Settings.`
+        error: `Yahoo SMTP Delivery Failed: ${smtpError}. Please check your App Password in Settings.`
       });
     }
 
     return res.status(400).json({
       success: false,
-      error: `No SMTP credentials configured for ${recruiterEmail}. Please configure your App Password in Settings -> Email Configuration.`
+      error: `No Yahoo SMTP credentials configured for ${fromEmail}. Please configure your App Password in Settings -> Email Configuration.`
     });
   } catch (err) {
     console.error('[MonsterAPI] send-outreach error:', err);
@@ -17520,7 +17432,7 @@ app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res
   }
 });
 
-// 5b. POST /api/recruiter/monster/send-bulk-outreach (Pooled SMTP + Adaptive Pacing + Hostinger Relay Fallback)
+// 5b. POST /api/recruiter/monster/send-bulk-outreach (Strictly Yahoo / Personal SMTP + Gentle Pacing + Retry — Never Hostinger Relay)
 app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb' }), async (req, res) => {
   try {
     const {
@@ -17528,8 +17440,7 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
       subject,
       emailBody,
       emailHtml,
-      fromEmail: reqFromEmail,
-      deliveryChannel = 'auto'
+      fromEmail: reqFromEmail
     } = req.body || {};
     if (!Array.isArray(recipients) || recipients.length === 0 || (!emailBody && !emailHtml)) {
       return res.status(400).json({ success: false, error: 'Recipients list and email body are required' });
@@ -17554,15 +17465,29 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
       return res.status(400).json({ success: false, error: 'No valid recipient email addresses provided' });
     }
 
-    loadEmailConfigs();
     const recruiterEmail = (req.headers['x-recruiter-email'] || reqFromEmail || 'omkesh@coolsofttech.com').toLowerCase().trim();
-    const cfg = getRecruiterEmailConfig(recruiterEmail) || emailConfigsStore['omkesh@coolsofttech.com'] || {};
-    const fromEmail = (cfg.fromEmail || recruiterEmail || process.env.EMAIL_USER || 'omkesh@coolsofttech.com').toLowerCase().trim();
-    const cleanedPass = (cfg.appPassword || (fromEmail === 'omkesh@coolsofttech.com' ? (process.env.EMAIL_PASS || process.env.SMTP_PASS || '') : '')).replace(/\s+/g, '');
-    const smtpHost = resolveDefaultSmtpHost(cfg, fromEmail);
-    const port = parseInt(cfg.smtpPort || process.env.EMAIL_PORT || '465');
-    const isSecure = cfg.security === 'SSL' || port === 465;
-    const senderDisplayName = (cfg.displayName || (recruiterEmail.split('@')[0] ? recruiterEmail.split('@')[0].toUpperCase() : 'Omkesh Manjute')).replace(/\s*\(SmartHire\)/gi, '').trim();
+    const yahooResolved = resolveRecruiterYahooConfig(recruiterEmail);
+    const fromEmail = yahooResolved.fromEmail;
+    const cleanedPass = yahooResolved.appPassword;
+    const smtpHost = yahooResolved.smtpHost;
+    const port = yahooResolved.port;
+    const isSecure = yahooResolved.isSecure;
+    const senderDisplayName = (yahooResolved.displayName || (recruiterEmail.split('@')[0] ? recruiterEmail.split('@')[0].toUpperCase() : 'Omkesh Manjute')).replace(/\s*\(SmartHire\)/gi, '').trim();
+    const replyToAddr = !isSystemNotificationMailbox(recruiterEmail) ? recruiterEmail : fromEmail;
+
+    if (!cleanedPass) {
+      return res.status(400).json({
+        success: false,
+        error: `No Yahoo SMTP credentials configured for ${fromEmail}. Please configure your App Password in Settings -> Email Configuration.`
+      });
+    }
+
+    if (getSmtpCooldownRemainingMs(fromEmail) > 0) {
+      return res.status(429).json({
+        success: false,
+        error: `Yahoo mailbox ${fromEmail} is temporarily auth-locked (#AUTH005). Please wait ~${Math.ceil(getSmtpCooldownRemainingMs(fromEmail) / 60000)}m before retrying.`
+      });
+    }
 
     const nodemailer = await import('nodemailer').catch(() => null);
     if (!nodemailer) {
@@ -17590,125 +17515,84 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
       return { personalText, personalHtml };
     };
 
-    // Build ordered SMTP transport attempts according to deliveryChannel ('auto' | 'personal' | 'hostinger')
-    const attempts = [];
-    if (deliveryChannel !== 'hostinger' && cleanedPass && (deliveryChannel === 'personal' || getSmtpCooldownRemainingMs(fromEmail) === 0)) {
-      attempts.push({
-        isRelay: false,
-        email: fromEmail,
-        delayMs: 1100, // Gentle Yahoo/BizMail pacing to reduce 554 6.6.0 burst throttling
-        fromHeader: `"${senderDisplayName}" <${fromEmail}>`,
-        replyTo: fromEmail,
-        transporterOpts: {
-          pool: true,
-          maxConnections: 1,
-          maxMessages: 100,
-          host: smtpHost,
-          port,
-          secure: isSecure,
-          auth: { user: fromEmail, pass: cleanedPass },
-          tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-          connectionTimeout: 10000,
-          greetingTimeout: 10000,
-          socketTimeout: 15000
-        }
-      });
-    }
-    if (deliveryChannel !== 'personal') {
-      for (const relay of getConfiguredHostingerRelays()) {
-        attempts.push({
-          isRelay: true,
-          email: relay.email,
-          delayMs: 350,
-          fromHeader: `"${senderDisplayName} (SmartHire)" <${relay.email}>`,
-          replyTo: recruiterEmail,
-          transporterOpts: {
-            pool: true,
-            maxConnections: 2,
-            maxMessages: 100,
-            host: relay.host,
-            port: relay.port,
-            secure: relay.secure,
-            auth: { user: relay.email, pass: relay.pass },
-            tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
-            connectionTimeout: 10000,
-            greetingTimeout: 10000,
-            socketTimeout: 15000
-          }
-        });
-      }
-    }
+    const buildYahooTransporter = () => createTransport({
+      pool: true,
+      maxConnections: 1,
+      maxMessages: 20,
+      host: smtpHost,
+      port,
+      secure: isSecure,
+      auth: { user: fromEmail, pass: cleanedPass },
+      tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000
+    });
 
-    if (attempts.length === 0) {
-      return res.status(400).json({
-        success: false,
-        error: `No SMTP credentials configured for ${recruiterEmail}. Please configure your App Password in Settings -> Email Configuration.`
-      });
-    }
-
+    let transporter = buildYahooTransporter();
     const delivered = [];
     const failed = [];
     const channelCounts = {};
-    let pending = [...uniqueRecipients];
-    let lastFrom = fromEmail;
-    let usedRelay = false;
+    let authLocked = false;
+    let lockReason = '';
 
-    for (const attempt of attempts) {
-      if (pending.length === 0) break;
-      const transporter = createTransport(attempt.transporterOpts);
-      const nextPending = [];
-      let authBlocked = false;
+    for (let i = 0; i < uniqueRecipients.length; i++) {
+      const rec = uniqueRecipients[i];
+      if (authLocked) {
+        failed.push({ id: rec.id, email: rec.email, name: rec.name, error: lockReason || 'Yahoo rate/auth lock' });
+        continue;
+      }
 
-      for (let i = 0; i < pending.length; i++) {
-        const rec = pending[i];
-        if (authBlocked) {
-          nextPending.push(rec);
-          continue;
-        }
-        const { personalText, personalHtml } = personalizeContent(rec.name);
-        try {
-          await transporter.sendMail({
-            from: attempt.fromHeader,
-            to: rec.email,
-            replyTo: attempt.replyTo,
-            subject: subject || 'Immediate Opportunity',
-            text: personalText,
-            html: personalHtml
-          });
-          delivered.push({ id: rec.id, email: rec.email, name: rec.name, channel: attempt.email });
-          channelCounts[attempt.email] = (channelCounts[attempt.email] || 0) + 1;
-          lastFrom = attempt.email;
-          if (attempt.isRelay) usedRelay = true;
-        } catch (sendErr) {
-          console.warn(`[MonsterBulkOutreach] ${attempt.email} -> ${rec.email} failed:`, sendErr.message);
-          if (!attempt.isRelay && isSmtpBurstOrAuthLock(sendErr.message)) {
-            markSmtpCooldown(attempt.email);
-            evictSmtpTransportersForEmail(attempt.email);
-            authBlocked = true;
-            nextPending.push(rec);
-          } else if (isSmtpBurstOrAuthLock(sendErr.message)) {
-            authBlocked = true;
-            nextPending.push(rec);
-          } else {
-            nextPending.push({ ...rec, _err: sendErr.message });
+      const { personalText, personalHtml } = personalizeContent(rec.name);
+      const mailPayload = {
+        from: `"${senderDisplayName}" <${fromEmail}>`,
+        to: rec.email,
+        replyTo: replyToAddr,
+        subject: subject || 'Immediate Opportunity',
+        text: personalText,
+        html: personalHtml
+      };
+
+      try {
+        await transporter.sendMail(mailPayload);
+        delivered.push({ id: rec.id, email: rec.email, name: rec.name, channel: fromEmail });
+        channelCounts[fromEmail] = (channelCounts[fromEmail] || 0) + 1;
+      } catch (sendErr) {
+        console.warn(`[MonsterBulkOutreach] ${fromEmail} -> ${rec.email} failed:`, sendErr.message);
+        evictSmtpTransportersForEmail(fromEmail);
+
+        if (isSmtpAuthLockOnly(sendErr.message)) {
+          markSmtpCooldown(fromEmail);
+          authLocked = true;
+          lockReason = sendErr.message;
+          failed.push({ id: rec.id, email: rec.email, name: rec.name, error: sendErr.message });
+        } else {
+          try { transporter.close(); } catch (_) {}
+          await new Promise(r => setTimeout(r, 4000));
+          transporter = buildYahooTransporter();
+          try {
+            await transporter.sendMail(mailPayload);
+            delivered.push({ id: rec.id, email: rec.email, name: rec.name, channel: fromEmail });
+            channelCounts[fromEmail] = (channelCounts[fromEmail] || 0) + 1;
+          } catch (retryErr) {
+            console.warn(`[MonsterBulkOutreach] Retry ${fromEmail} -> ${rec.email} failed:`, retryErr.message);
+            if (isSmtpBurstOrAuthLock(retryErr.message)) {
+              authLocked = true;
+              lockReason = retryErr.message;
+            }
+            failed.push({ id: rec.id, email: rec.email, name: rec.name, error: retryErr.message });
           }
-        }
-        if (i < pending.length - 1 && !authBlocked) {
-          await new Promise(r => setTimeout(r, attempt.delayMs || 350));
         }
       }
 
-      try {
-        transporter.close();
-      } catch (_) {}
-      pending = nextPending;
+      if (i < uniqueRecipients.length - 1 && !authLocked) {
+        await new Promise(r => setTimeout(r, 1800));
+      }
     }
 
-    for (const rem of pending) {
-      failed.push({ id: rem.id, email: rem.email, name: rem.name, error: rem._err || 'SMTP delivery failed' });
-    }
+    try { transporter.close(); } catch (_) {}
 
-    console.log(`[MonsterBulkOutreach] Chunk finished: ${delivered.length} delivered, ${failed.length} failed. Channels: ${JSON.stringify(channelCounts)}`);
+    console.log(`[MonsterBulkOutreach] Chunk finished via ${fromEmail}: ${delivered.length} delivered, ${failed.length} failed.`);
 
     return res.json({
       success: delivered.length > 0,
@@ -17718,11 +17602,11 @@ app.post('/api/recruiter/monster/send-bulk-outreach', express.json({ limit: '5mb
       deliveredIds: delivered.map(d => d.id).filter(Boolean),
       failed,
       channelCounts,
-      from: lastFrom,
-      usingRelay: usedRelay,
+      from: fromEmail,
+      usingRelay: false,
       message: delivered.length > 0
-        ? `Delivered ${delivered.length} email${delivered.length === 1 ? '' : 's'}${failed.length > 0 ? ` (${failed.length} failed)` : ''} via ${Object.keys(channelCounts).join(' + ')}`
-        : (failed[0]?.error || 'Bulk email delivery failed')
+        ? `Delivered ${delivered.length} email${delivered.length === 1 ? '' : 's'}${failed.length > 0 ? ` (${failed.length} failed)` : ''} via ${fromEmail}`
+        : (failed[0]?.error || `Yahoo SMTP delivery failed (${fromEmail})`)
     });
   } catch (err) {
     console.error('[MonsterAPI] send-bulk-outreach error:', err);
@@ -17912,20 +17796,19 @@ function saveRtrAgreements() {
 // Asynchronously dispatch RTR email notifications using configured SMTP
 async function sendRtrEmailNotification({ to, cc = [], subject, text, html }) {
   try {
-    const defaultSender = 'omkesh@coolsofttech.com';
-    const cfg = emailConfigsStore[defaultSender] || Object.values(emailConfigsStore)[0];
-    if (!cfg) {
-      console.warn('[SmartSign] No SMTP config found to send RTR email to', to);
+    const yahooResolved = resolveRecruiterYahooConfig('omkesh@coolsofttech.com');
+    const cleanedPass = yahooResolved.appPassword;
+    if (!cleanedPass) {
+      console.warn('[SmartSign] No Yahoo SMTP credentials found to send RTR email to', to);
       return false;
     }
     const nodemailer = await import('nodemailer').catch(() => null);
     if (!nodemailer) return false;
 
-    const fromEmail = cfg.fromEmail || defaultSender;
-    const cleanedPass = (cfg.appPassword || '').replace(/\s+/g, '');
-    const smtpHost = cfg.smtpHost || 'smtp.bizmail.yahoo.com';
-    const port = parseInt(cfg.smtpPort || '465');
-    const isSecure = cfg.security === 'SSL' || port === 465;
+    const fromEmail = yahooResolved.fromEmail;
+    const smtpHost = yahooResolved.smtpHost;
+    const port = yahooResolved.port;
+    const isSecure = yahooResolved.isSecure;
 
     const transporter = nodemailer.default.createTransport({
       host: smtpHost,
