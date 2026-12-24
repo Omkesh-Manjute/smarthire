@@ -6083,7 +6083,7 @@ app.get('/api/jobs', (_req, res) => {
       const fixedDl = new Date(rawDl);
       fixedDl.setFullYear(new Date(postTs).getFullYear() + 1);
       job.deadline = fixedDl.toISOString().slice(0, 10);
-      if (job.status === 'Closed' && !isJobExpired(job)) {
+      if (job.status === 'Closed' && !isJobExpired({ ...job, status: 'Open' })) {
         job.status = 'Open';
       }
       hasStatusChange = true;
