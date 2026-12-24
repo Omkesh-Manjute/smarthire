@@ -2864,6 +2864,51 @@ ${plainSigPrefix}${finalSignatureText}`;
     return `${mm}/${dd}/${yy}`;
   }
 
+  function detectReqWorkMode(job, desc = '') {
+    const rawDesc = String(desc || job?.rawDescription || job?.fullDescription || job?.description || '');
+    const head = rawDesc.slice(0, 1400);
+
+    // 1. Explicit Work Mode / Work Arrangement / Position Location / Work Location value in JD
+    const explicitFieldMatches = [
+      head.match(/\bwork\s*(?:mode|arrangement)\s*(?:\([^)]*\))?\s*:\s*([^\n\r*;]+)/i),
+      head.match(/\bposition\s*location\s*:\s*([^\n\r*;]+)/i),
+      head.match(/\bwork\s*location\s*:\s*([^\n\r*;]+)/i)
+    ];
+    for (const m of explicitFieldMatches) {
+      if (!m || !m[1]) continue;
+      const val = m[1].split(/\b(?:Required\s*Skills|Description|Note|Interview|Deadline|Submission|Client|Candidate\s*location)\b/i)[0].trim();
+      if (!val) continue;
+      if (/no\s+flexibility\s+for\s+hybrid|fully\s+on[\s-]?site|100%\s*on[\s-]?site/i.test(val)) return 'Onsite';
+      if (/\bhybrid\b/i.test(val)) return 'Hybrid';
+      if (/\b100%\s*remote\b|\bfully\s*remote\b|\bremote\b/i.test(val) && !/no\s+remote/i.test(val)) return 'Remote';
+      if (/\bon[\s-]?site\b|\bin[\s-]?office\b/i.test(val)) return 'Onsite';
+    }
+
+    // 2. Strong unambiguous JD statements
+    if (/no\s+flexibility\s+for\s+hybrid|fully\s+on[\s-]?site|transition\s+to\s+100%\s*on[\s-]?site/i.test(head)) return 'Onsite';
+    if (/\*\s*-?\s*hybrid\b|\bworking\s+a\s+hybrid\s+schedule\b|\bhybrid\s+work\s+schedule\b/i.test(head)) return 'Hybrid';
+    if (/\binitia[l]?ly\s+remote\b[^.\n]{0,60}\bin[\s-]?office\b/i.test(head)) return 'Hybrid';
+    if (/\bthis\s+is\s+a\s+remote\s+position\b|\brole\s+is\s+(?:100%\s+)?remote\b|\*\s*-?\s*remote\b|\b100%\s*remote\b|\bfully\s*remote\b/i.test(head)) return 'Remote';
+    if (/\*\s*-?\s*on[\s-]?site\b/i.test(head)) return 'Onsite';
+
+    // 3. Structured fields from ATS/scraper (ignore Contract/Full-time/Part-time/Consultant)
+    const structMode = `${job?.workMode || ''} ${job?.work_mode || ''} ${job?.type || ''}`.toLowerCase();
+    if (/\bhybrid\b/.test(structMode)) return 'Hybrid';
+    if (/\bremote\b/.test(structMode)) return 'Remote';
+    if (/\bon[\s-]?site\b|\bin[\s-]?office\b/.test(structMode)) return 'Onsite';
+
+    // 4. Sanitized fallback scan (strip prompt lists and technical phrases like "hybrid infrastructure")
+    const sanitized = head
+      .slice(0, 750)
+      .replace(/\(hybrid,\s*onsite,\s*remote\)/gi, ' ')
+      .replace(/onsite,\s*hybrid,\s*(?:or\s+)?remote\s*:/gi, ' ')
+      .replace(/\bhybrid\s+(?:infrastructure|cloud|environment|data|integration|architecture|platform|solution|network|model|systems?)\b/gi, ' ');
+    if (/\bhybrid\b/i.test(sanitized)) return 'Hybrid';
+    if (/\bremote\b/i.test(sanitized)) return 'Remote';
+    if (/\bon[\s-]?site\b|\bin[\s-]?office\b/i.test(sanitized)) return 'Onsite';
+    return 'Onsite';
+  }
+
   function extractReqTableFields(j) {
     const job = j || {};
     const desc = String(job.rawDescription || job.fullDescription || job.description || '');
@@ -2873,16 +2918,7 @@ ${plainSigPrefix}${finalSignatureText}`;
       deadlineRaw = dlMatch[1].split(/\b(?:Client|Interview|Description|Work|Note|Start|End)\b/i)[0].trim();
     }
     const deadline = formatShortDeadlineLabel(deadlineRaw) || 'Open';
-
-    const modeHint = `${job.workMode || ''} ${job.work_mode || ''} ${job.type || ''} ${desc.slice(0, 700)}`.toLowerCase();
-    let workMode = 'Onsite';
-    if (/\bhybrid\b/i.test(modeHint)) {
-      workMode = 'Hybrid';
-    } else if (/\b100%\s*remote\b|\bfully\s*remote\b|\bremote\b/i.test(job.workMode || job.work_mode || '') || (/\bremote\b/i.test(modeHint) && !/\bonsite\b|\bin-office\b/i.test(job.workMode || ''))) {
-      workMode = 'Remote';
-    } else if (/\bonsite\b|\bon-site\b|\bin-office\b|\bin\s*office\b/i.test(modeHint)) {
-      workMode = 'Onsite';
-    }
+    const workMode = detectReqWorkMode(job, desc);
 
     let location = String(job.location || '').trim();
     if (!location || /^(?:tbd|n\/a|unknown)$/i.test(location)) {

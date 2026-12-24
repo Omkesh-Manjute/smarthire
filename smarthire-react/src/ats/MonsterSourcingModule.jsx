@@ -214,6 +214,46 @@ function formatShortDeadline(raw = '') {
   return s
 }
 
+function detectReqWorkMode(j = {}, desc = '') {
+  const head = String(desc || j.rawDescription || j.fullDescription || j.description || '').slice(0, 1400)
+
+  const explicitFieldMatches = [
+    head.match(/\bwork\s*(?:mode|arrangement)\s*(?:\([^)]*\))?\s*:\s*([^\n\r*;]+)/i),
+    head.match(/\bposition\s*location\s*:\s*([^\n\r*;]+)/i),
+    head.match(/\bwork\s*location\s*:\s*([^\n\r*;]+)/i)
+  ]
+  for (const m of explicitFieldMatches) {
+    if (!m || !m[1]) continue
+    const val = m[1].split(/\b(?:Required\s*Skills|Description|Note|Interview|Deadline|Submission|Client|Candidate\s*location)\b/i)[0].trim()
+    if (!val) continue
+    if (/no\s+flexibility\s+for\s+hybrid|fully\s+on[\s-]?site|100%\s*on[\s-]?site/i.test(val)) return 'Onsite'
+    if (/\bhybrid\b/i.test(val)) return 'Hybrid'
+    if (/\b100%\s*remote\b|\bfully\s*remote\b|\bremote\b/i.test(val) && !/no\s+remote/i.test(val)) return 'Remote'
+    if (/\bon[\s-]?site\b|\bin[\s-]?office\b/i.test(val)) return 'Onsite'
+  }
+
+  if (/no\s+flexibility\s+for\s+hybrid|fully\s+on[\s-]?site|transition\s+to\s+100%\s*on[\s-]?site/i.test(head)) return 'Onsite'
+  if (/\*\s*-?\s*hybrid\b|\bworking\s+a\s+hybrid\s+schedule\b|\bhybrid\s+work\s+schedule\b/i.test(head)) return 'Hybrid'
+  if (/\binitia[l]?ly\s+remote\b[^.\n]{0,60}\bin[\s-]?office\b/i.test(head)) return 'Hybrid'
+  if (/\bthis\s+is\s+a\s+remote\s+position\b|\brole\s+is\s+(?:100%\s+)?remote\b|\*\s*-?\s*remote\b|\b100%\s*remote\b|\bfully\s*remote\b/i.test(head)) return 'Remote'
+  if (/\*\s*-?\s*on[\s-]?site\b/i.test(head)) return 'Onsite'
+
+  const structMode = `${j.workMode || ''} ${j.work_mode || ''} ${j.type || ''}`.toLowerCase()
+  if (/\bhybrid\b/.test(structMode)) return 'Hybrid'
+  if (/\bremote\b/.test(structMode)) return 'Remote'
+  if (/\bon[\s-]?site\b|\bin[\s-]?office\b/.test(structMode)) return 'Onsite'
+
+  const sanitized = head
+    .slice(0, 750)
+    .replace(/\(hybrid,\s*onsite,\s*remote\)/gi, ' ')
+    .replace(/onsite,\s*hybrid,\s*(?:or\s+)?remote\s*:/gi, ' ')
+    .replace(/\bhybrid\s+(?:infrastructure|cloud|environment|data|integration|architecture|platform|solution|network|model|systems?)\b/gi, ' ')
+  if (/\bhybrid\b/i.test(sanitized)) return 'Hybrid'
+  if (/\bremote\b/i.test(sanitized)) return 'Remote'
+  if (/\bon[\s-]?site\b|\bin[\s-]?office\b/i.test(sanitized)) return 'Onsite'
+  return 'Onsite'
+}
+
 function extractReqTableFields(j = {}) {
   const desc = String(j.rawDescription || j.fullDescription || j.description || '')
   let deadline = String(j.deadline || '').trim()
@@ -223,15 +263,7 @@ function extractReqTableFields(j = {}) {
   }
   deadline = formatShortDeadline(deadline) || 'Open'
 
-  const modeHint = `${j.workMode || ''} ${j.work_mode || ''} ${j.type || ''} ${desc.slice(0, 700)}`.toLowerCase()
-  let workMode = 'Onsite'
-  if (/\bhybrid\b/i.test(modeHint)) {
-    workMode = 'Hybrid'
-  } else if (/\b100%\s*remote\b|\bfully\s*remote\b|\bremote\b/i.test(j.workMode || j.work_mode || '') || (/\bremote\b/i.test(modeHint) && !/\bonsite\b|\bin-office\b/i.test(j.workMode || ''))) {
-    workMode = 'Remote'
-  } else if (/\bonsite\b|\bon-site\b|\bin-office\b|\bin\s*office\b/i.test(modeHint)) {
-    workMode = 'Onsite'
-  }
+  const workMode = detectReqWorkMode(j, desc)
 
   let location = String(j.location || '').trim()
   if (!location || /^tbd|n\/a|unknown$/i.test(location)) {

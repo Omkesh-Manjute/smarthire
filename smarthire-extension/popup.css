@@ -214,12 +214,64 @@ body.mode-window {
 }
 
 .req-popover-toolbar {
-  padding: 6px 7px;
+  padding: 6px 8px;
   background: #F8FAFC;
   border-bottom: 1px solid #E2E8F0;
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.req-popover-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.req-popover-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.req-role-title {
+  font-weight: 600;
+  font-size: 10px;
+  color: #0F172A;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.req-role-client {
+  font-size: 8.5px;
+  color: #64748B;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.req-trigger-line1 {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0F172A;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.req-trigger-line2 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: #64748B;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .req-search-input {

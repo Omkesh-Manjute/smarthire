@@ -185,6 +185,241 @@
   box-sizing: border-box;
 }
 
+/* Universal Search-style Active Requisitions Popover Table */
+.smarthire-req-active-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #1D4ED8;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  border-radius: 4px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+
+.smarthire-req-trigger {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #0F172A;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.smarthire-req-trigger:hover,
+.smarthire-req-trigger.open {
+  border-color: #2563EB;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.smarthire-req-trigger-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.smarthire-req-trigger-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0F172A;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.smarthire-req-trigger-title .req-num {
+  color: #1D4ED8;
+}
+
+.smarthire-req-trigger-sub {
+  font-size: 10px;
+  font-weight: 500;
+  color: #64748B;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.smarthire-req-popover {
+  position: fixed;
+  z-index: 2147483647;
+  width: min(560px, calc(100vw - 24px));
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  box-shadow: 0 18px 36px -10px rgba(15, 23, 42, 0.32);
+  overflow: hidden;
+  display: none;
+  flex-direction: column;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  box-sizing: border-box;
+}
+
+.smarthire-req-popover.open {
+  display: flex;
+}
+
+.smarthire-req-popover-head {
+  padding: 6px 9px;
+  background: #F8FAFC;
+  border-bottom: 1px solid #E2E8F0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.smarthire-req-popover-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.smarthire-req-mode-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.smarthire-req-mode-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 600;
+  border: 1px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #475569;
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.smarthire-req-mode-pill.active {
+  border-color: #2563EB;
+  background: #EFF6FF;
+  color: #1D4ED8;
+}
+
+.smarthire-req-search-bar {
+  padding: 6px 9px;
+  background: #FFFFFF;
+  border-bottom: 1px solid #E2E8F0;
+}
+
+.smarthire-req-search-input {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 11px;
+  border: 1px solid #CBD5E1;
+  border-radius: 4px;
+  background: #F8FAFC;
+  color: #0F172A;
+  box-sizing: border-box;
+}
+
+.smarthire-req-search-input:focus {
+  outline: none;
+  background: #FFFFFF;
+  border-color: #2563EB;
+}
+
+.smarthire-req-table-scroll {
+  overflow-y: auto;
+  overflow-x: auto;
+  max-height: 320px;
+}
+
+.smarthire-req-table {
+  width: 100%;
+  min-width: 470px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 10.5px;
+  text-align: left;
+}
+
+.smarthire-req-table th {
+  background: #F1F5F9;
+  color: #334155;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 5px 6px;
+  border: 1px solid #CBD5E1;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  white-space: nowrap;
+}
+
+.smarthire-req-table td {
+  padding: 5px 6px;
+  border: 1px solid #CBD5E1;
+  color: #0F172A;
+  vertical-align: middle;
+}
+
+.smarthire-req-table tbody tr {
+  cursor: pointer;
+  background: #FFFFFF;
+}
+
+.smarthire-req-table tbody tr:nth-child(even) {
+  background: #F8FAFC;
+}
+
+.smarthire-req-table tbody tr:hover,
+.smarthire-req-table tbody tr.selected {
+  background: #EFF6FF;
+}
+
+.smarthire-req-role-title {
+  font-weight: 600;
+  font-size: 10.5px;
+  color: #0F172A;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smarthire-req-role-client {
+  font-size: 9px;
+  color: #64748B;
+  margin-top: 1px;
+  line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smarthire-req-mode-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.smarthire-req-mode-remote { background: #ECFDF5; color: #047857; border-color: #A7F3D0; }
+.smarthire-req-mode-hybrid { background: #EFF6FF; color: #1D4ED8; border-color: #BFDBFE; }
+.smarthire-req-mode-onsite { background: #FFF7ED; color: #B45309; border-color: #FDE68A; }
+
 .smarthire-input:focus, .smarthire-select:focus {
   outline: none;
   border-color: #3B82F6;

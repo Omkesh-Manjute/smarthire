@@ -81,13 +81,16 @@
           </button>
           <div id="reqPopover" class="req-popover" style="display:none;">
             <div class="req-popover-toolbar">
-              <input type="text" id="reqSearchInput" class="req-search-input" placeholder="Filter Req #, title, location..." />
-              <div class="req-mode-pills" id="reqModePills">
-                <button type="button" class="req-mode-pill active" data-mode="all">All</button>
-                <button type="button" class="req-mode-pill" data-mode="Remote">Remote</button>
-                <button type="button" class="req-mode-pill" data-mode="Hybrid">Hybrid</button>
-                <button type="button" class="req-mode-pill" data-mode="Onsite">Onsite</button>
+              <div class="req-popover-head-row">
+                <span id="reqPopoverTitle" class="req-popover-title">Active Requisitions (0)</span>
+                <div class="req-mode-pills" id="reqModePills">
+                  <button type="button" class="req-mode-pill active" data-mode="all">All Modes</button>
+                  <button type="button" class="req-mode-pill" data-mode="Remote">Remote</button>
+                  <button type="button" class="req-mode-pill" data-mode="Hybrid">Hybrid</button>
+                  <button type="button" class="req-mode-pill" data-mode="Onsite">Onsite</button>
+                </div>
               </div>
+              <input type="text" id="reqSearchInput" class="req-search-input" placeholder="Filter Req #, title, client, location..." />
             </div>
             <div class="req-table-scroll">
               <table class="req-excel-table">
@@ -96,8 +99,8 @@
                     <th style="width:54px;">Req #</th>
                     <th>Role / Position Title</th>
                     <th style="width:94px;">Location</th>
-                    <th style="width:50px; text-align:center;">Mode</th>
-                    <th style="width:54px;">Due</th>
+                    <th style="width:54px; text-align:center;">Mode</th>
+                    <th style="width:60px;">Deadline</th>
                   </tr>
                 </thead>
                 <tbody id="reqTableBody"></tbody>

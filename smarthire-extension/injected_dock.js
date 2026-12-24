@@ -4,6 +4,7 @@
   const cleanupIds = [
     'smarthire-copilot-trigger',
     'smarthire-copilot-drawer',
+    'smarthire-req-popover',
     'smarthire-inspect-box',
     'smarthire-inspect-badge',
     'smarthire-inspect-banner'
@@ -30,6 +31,8 @@
       });
   let filteredJobs = [...allJobs];
   let selectedJob = allJobs.length > 0 ? allJobs[0] : null;
+  let dockReqModeFilter = 'all';
+  let dockReqSearchQuery = '';
 
   // Active Flow Configuration (Saved in localStorage or presets)
   let activeFlow = {
@@ -226,7 +229,7 @@ Website: http://www.coolsofttech.com`;
     // 1. Discreet 38px Shield Logo Trigger (No long text strip!)
     const trigger = document.createElement('div');
     trigger.id = 'smarthire-copilot-trigger';
-    trigger.title = 'SmartHire ATS Sourcing Copilot v5.0 (Click to Open)';
+    trigger.title = 'SmartHire ATS Sourcing Copilot v5.1 (Click to Open)';
     trigger.innerHTML = `
       <svg width="22" height="22" viewBox="0 0 24 24" fill="#3B82F6">
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -253,7 +256,7 @@ Website: http://www.coolsofttech.com`;
             <path d="m9 11 2 2 4-4" stroke="#ffffff" stroke-width="2.5" fill="none"/>
           </svg>
           <span style="font-weight:700; font-size:13px; letter-spacing:-0.02em; white-space:nowrap;">SmartHire Copilot</span>
-          <span style="background:#1E293B; color:#93C5FD; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #334155; white-space:nowrap;">v5.0 Live</span>
+          <span style="background:#1E293B; color:#93C5FD; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #334155; white-space:nowrap;">v5.1 Live</span>
         </div>
         <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
           <button type="button" id="smarthire-drawer-reset" class="smarthire-dock-icon-btn" title="Snap dock back to right side">
@@ -318,34 +321,30 @@ Website: http://www.coolsofttech.com`;
 
         <!-- VIEW 1: QUICK SOURCING TAB -->
         <div id="view-quick-sourcing">
-          <!-- Requisition Selector Card -->
+          <!-- Requisition Selector Card (Universal Search Active Table Popover) -->
           <div class="smarthire-card">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
               <label class="smarthire-label" style="margin-bottom:0;">ATS Target Requisition</label>
               <div style="display:flex; align-items:center; gap:6px;">
-                <span id="smarthire-job-count-badge" style="font-size:10px; color:#2563EB; font-weight:700;">${allJobs.length} Jobs</span>
+                <span id="smarthire-job-count-badge" class="smarthire-req-active-badge">${allJobs.length} Active</span>
                 <span id="smarthire-refresh-jobs" style="font-size:10px; color:#64748B; cursor:pointer; text-decoration:underline;">Refresh</span>
               </div>
             </div>
 
-            <!-- Instant Search Input for 500+ Requisitions -->
-            <input 
-              type="text" 
-              id="smarthire-req-filter" 
-              placeholder="Filter 500+ jobs (.NET, BA, Java, #159348)..." 
-              class="smarthire-input" 
-              style="margin-bottom:6px; font-size:11.5px; padding:6px 9px;"
-            />
-
-            <!-- Synchronously rendered Select dropdown -->
-            <select id="smarthire-req-select" class="smarthire-select">
-              ${filteredJobs.map(j => `<option value="${j.id || j.reqId}">#${j.id || j.reqId} · ${j.title} (${j.location || 'Remote'})</option>`).join('')}
-            </select>
+            <button type="button" id="smarthire-req-trigger" class="smarthire-req-trigger" title="Click to browse Active Requisitions table">
+              <div class="smarthire-req-trigger-main" id="smarthire-req-trigger-main">
+                <div class="smarthire-req-trigger-title">${allJobs.length > 0 ? `<span class="req-num">#${escapeDockSimpleHtml(allJobs[0].id || allJobs[0].reqId)}</span> — ${escapeDockSimpleHtml(allJobs[0].title || 'Requisition')}` : 'Fetching open requisitions...'}</div>
+                <div class="smarthire-req-trigger-sub">${allJobs.length > 0 ? escapeDockSimpleHtml(allJobs[0].location || 'United States') : 'Location · Mode · Deadline'}</div>
+              </div>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
 
             <div id="smarthire-req-info" style="margin-top:8px; font-size:11px; color:#475569; background:#F8FAFC; border:1px solid #E2E8F0; padding:8px 10px; border-radius:6px;"></div>
 
             <button type="button" id="smarthire-btn-autosearch" class="smarthire-btn-secondary" style="margin-top:8px;">
-              🔍 Auto-Fill Search on Current Page
+              Auto-Fill Search on Current Page
             </button>
           </div>
 
@@ -533,11 +532,45 @@ Website: http://www.coolsofttech.com`;
       </div>
     `;
 
+    // Universal Search Active Requisitions Popover (fixed-positioned so drawer never clips columns)
+    const reqPopover = document.createElement('div');
+    reqPopover.id = 'smarthire-req-popover';
+    reqPopover.className = 'smarthire-req-popover';
+    reqPopover.innerHTML = `
+      <div class="smarthire-req-popover-head">
+        <div class="smarthire-req-popover-title" id="smarthire-req-popover-title">Active Requisitions (${allJobs.length})</div>
+        <div class="smarthire-req-mode-pills" id="smarthire-req-mode-pills">
+          <button type="button" class="smarthire-req-mode-pill active" data-mode="all">All Modes</button>
+          <button type="button" class="smarthire-req-mode-pill" data-mode="Remote">Remote</button>
+          <button type="button" class="smarthire-req-mode-pill" data-mode="Hybrid">Hybrid</button>
+          <button type="button" class="smarthire-req-mode-pill" data-mode="Onsite">Onsite</button>
+        </div>
+      </div>
+      <div class="smarthire-req-search-bar">
+        <input type="text" id="smarthire-req-filter" class="smarthire-req-search-input" placeholder="Filter Req #, title, client, location, or skill..." />
+      </div>
+      <div class="smarthire-req-table-scroll" id="smarthire-req-table-scroll">
+        <table class="smarthire-req-table">
+          <thead>
+            <tr>
+              <th style="width:56px;">Req #</th>
+              <th>Role / Position Title</th>
+              <th style="width:108px;">Location</th>
+              <th style="width:58px; text-align:center;">Mode</th>
+              <th style="width:66px;">Deadline</th>
+            </tr>
+          </thead>
+          <tbody id="smarthire-req-table-body"></tbody>
+        </table>
+      </div>
+    `;
+    drawer.appendChild(reqPopover);
+
     document.body.appendChild(trigger);
     document.body.appendChild(drawer);
 
     // Initial setup
-    updateJobDisplay();
+    renderJobsSelect(true);
     updateContainerCountBadge();
 
     // Event Listeners: Trigger, Drawer Close, Reset, Drag & All-Side Resize
@@ -600,11 +633,13 @@ Website: http://www.coolsofttech.com`;
     });
 
     document.getElementById('smarthire-drawer-close').addEventListener('click', () => {
+      closeDockReqPopover();
       drawer.classList.remove('open');
     });
 
     document.getElementById('smarthire-drawer-reset')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      closeDockReqPopover();
       resetDockToRightSide();
     });
 
@@ -613,6 +648,7 @@ Website: http://www.coolsofttech.com`;
     if (dragHandle) {
       dragHandle.addEventListener('mousedown', (e) => {
         if (e.target.closest('button')) return;
+        closeDockReqPopover();
         e.preventDefault();
         const startRect = drawer.getBoundingClientRect();
         const startX = e.clientX;
@@ -733,30 +769,94 @@ Website: http://www.coolsofttech.com`;
       updateContainerCountBadge();
     });
 
-    // Instant filter for Requisitions
+    // Universal Search Active Requisitions table popover controls
+    const reqTrigger = document.getElementById('smarthire-req-trigger');
     const filterInput = document.getElementById('smarthire-req-filter');
-    filterInput.addEventListener('input', (e) => {
-      const q = e.target.value.toLowerCase().trim();
-      if (!q) {
-        filteredJobs = [...allJobs];
+    const modePillsWrap = document.getElementById('smarthire-req-mode-pills');
+
+    const positionDockReqPopover = () => {
+      if (!reqTrigger || !reqPopover) return;
+      const rect = reqTrigger.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const popW = Math.min(560, vw - 24);
+      reqPopover.style.width = `${popW}px`;
+      let left = rect.right - popW;
+      if (left < 12) left = 12;
+      if (left + popW > vw - 12) left = Math.max(12, vw - popW - 12);
+      reqPopover.style.left = `${Math.round(left)}px`;
+
+      const spaceBelow = vh - rect.bottom - 14;
+      const spaceAbove = rect.top - 14;
+      const scrollBox = document.getElementById('smarthire-req-table-scroll');
+      if (spaceBelow >= 220 || spaceBelow >= spaceAbove) {
+        reqPopover.style.top = `${Math.round(rect.bottom + 4)}px`;
+        reqPopover.style.bottom = 'auto';
+        if (scrollBox) scrollBox.style.maxHeight = `${Math.max(150, Math.min(340, spaceBelow - 82))}px`;
       } else {
-        filteredJobs = allJobs.filter(j => {
-          const t = (j.title || '').toLowerCase();
-          const id = String(j.id || j.reqId || '').toLowerCase();
-          const l = (j.location || '').toLowerCase();
-          const s = (Array.isArray(j.skills) ? j.skills.join(' ') : String(j.skills || '')).toLowerCase();
-          return t.includes(q) || id.includes(q) || l.includes(q) || s.includes(q);
-        });
+        reqPopover.style.bottom = `${Math.round(vh - rect.top + 4)}px`;
+        reqPopover.style.top = 'auto';
+        if (scrollBox) scrollBox.style.maxHeight = `${Math.max(150, Math.min(340, spaceAbove - 82))}px`;
       }
+    };
+
+    reqTrigger?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const opening = !reqPopover.classList.contains('open');
+      if (opening) {
+        renderJobsSelect(true);
+        reqPopover.classList.add('open');
+        reqTrigger.classList.add('open');
+        positionDockReqPopover();
+        setTimeout(() => filterInput?.focus(), 20);
+      } else {
+        closeDockReqPopover();
+      }
+    });
+
+    filterInput?.addEventListener('input', (e) => {
+      dockReqSearchQuery = String(e.target.value || '').toLowerCase().trim();
       renderJobsSelect(true);
     });
 
-    // Requisition dropdown select
-    document.getElementById('smarthire-req-select').addEventListener('change', (e) => {
-      const val = e.target.value;
-      selectedJob = allJobs.find(j => String(j.id || j.reqId) === String(val)) || null;
-      updateJobDisplay();
+    modePillsWrap?.querySelectorAll('.smarthire-req-mode-pill').forEach(pill => {
+      pill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        modePillsWrap.querySelectorAll('.smarthire-req-mode-pill').forEach(p => p.classList.remove('active'));
+        pill.classList.add('active');
+        dockReqModeFilter = pill.getAttribute('data-mode') || 'all';
+        renderJobsSelect(true);
+      });
     });
+
+    document.addEventListener('click', (e) => {
+      if (!reqPopover.classList.contains('open')) return;
+      if (reqPopover.contains(e.target) || reqTrigger?.contains(e.target)) return;
+      closeDockReqPopover();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && reqPopover.classList.contains('open')) {
+        closeDockReqPopover();
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (reqPopover.classList.contains('open')) positionDockReqPopover();
+    });
+
+    if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+      chrome.storage.local.get(['selected_req_id'], (res) => {
+        if (res && res.selected_req_id) {
+          const found = allJobs.find(j => String(j.id || j.reqId) === String(res.selected_req_id));
+          if (found) {
+            selectedJob = found;
+            renderJobsSelect(true);
+          }
+        }
+      });
+    }
 
     // Auto-fill Search Button
     document.getElementById('smarthire-btn-autosearch').addEventListener('click', (e) => {
@@ -3044,30 +3144,91 @@ ${(match.interviewQuestions || [
     }
   }
 
+  function getDockReqTableMeta(j) {
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.extractReqTableFields === 'function') {
+      return window.SmartHireMatchingEngine.extractReqTableFields(j);
+    }
+    return {
+      deadline: j?.deadline || 'Open',
+      workMode: /hybrid/i.test(j?.workMode || '') ? 'Hybrid' : (/remote/i.test(j?.workMode || '') ? 'Remote' : 'Onsite'),
+      location: j?.location || 'United States'
+    };
+  }
+
+  function closeDockReqPopover() {
+    document.getElementById('smarthire-req-popover')?.classList.remove('open');
+    document.getElementById('smarthire-req-trigger')?.classList.remove('open');
+  }
+
   function renderJobsSelect(preserveSelection = false) {
-    const select = document.getElementById('smarthire-req-select');
+    const tbody = document.getElementById('smarthire-req-table-body');
     const badge = document.getElementById('smarthire-job-count-badge');
-    if (!select) return;
+    const popTitle = document.getElementById('smarthire-req-popover-title');
 
-    if (badge) badge.innerText = `${filteredJobs.length} of ${allJobs.length} Jobs`;
+    const q = dockReqSearchQuery;
+    filteredJobs = allJobs.filter(j => {
+      const meta = getDockReqTableMeta(j);
+      if (dockReqModeFilter !== 'all' && meta.workMode !== dockReqModeFilter) return false;
+      if (!q) return true;
+      const t = (j.title || '').toLowerCase();
+      const id = String(j.id || j.reqId || '').toLowerCase();
+      const l = String(meta.location || j.location || '').toLowerCase();
+      const c = String(j.client || j.customer || '').toLowerCase();
+      const s = (Array.isArray(j.skills) ? j.skills.join(' ') : String(j.skills || '')).toLowerCase();
+      return t.includes(q) || id.includes(q) || l.includes(q) || c.includes(q) || s.includes(q);
+    });
 
-    if (filteredJobs.length === 0) {
-      select.innerHTML = '<option value="">No matching requisitions found</option>';
-      return;
+    if (badge) badge.innerText = `${allJobs.length} Active`;
+    if (popTitle) popTitle.innerText = `Active Requisitions (${filteredJobs.length})`;
+
+    if (!preserveSelection || !selectedJob || !allJobs.some(j => String(j.id || j.reqId) === String(selectedJob.id || selectedJob.reqId))) {
+      selectedJob = filteredJobs[0] || allJobs[0] || null;
     }
 
-    select.innerHTML = filteredJobs.map(j => {
-      const id = j.id || j.reqId;
-      const title = j.title || 'Requisition';
-      const loc = j.location || 'Remote';
-      return `<option value="${id}">#${id} · ${title} (${loc})</option>`;
-    }).join('');
+    if (tbody) {
+      if (filteredJobs.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:12px 8px; color:#64748B;">No active requisitions match your current filter.</td></tr>';
+      } else {
+        const selId = selectedJob ? String(selectedJob.id || selectedJob.reqId) : '';
+        tbody.innerHTML = filteredJobs.map(j => {
+          const id = String(j.id || j.reqId);
+          const title = j.title || j.positionTitle || 'Requisition';
+          const client = j.client && !/^infoorigin|verified client$/i.test(j.client) ? j.client : (j.customer || '');
+          const meta = getDockReqTableMeta(j);
+          const modeCls = meta.workMode === 'Remote' ? 'smarthire-req-mode-remote' : (meta.workMode === 'Hybrid' ? 'smarthire-req-mode-hybrid' : 'smarthire-req-mode-onsite');
+          const isSel = id === selId;
+          return `
+            <tr data-req-id="${escapeDockSimpleHtml(id)}" class="${isSel ? 'selected' : ''}">
+              <td style="font-weight:700; color:#1D4ED8; white-space:nowrap; font-size:10px;">#${escapeDockSimpleHtml(id)}</td>
+              <td title="${escapeDockSimpleHtml(title)}" style="overflow:hidden;">
+                <div class="smarthire-req-role-title" style="font-weight:${isSel ? '700' : '600'};">${escapeDockSimpleHtml(title)}</div>
+                ${client ? `<div class="smarthire-req-role-client">${escapeDockSimpleHtml(client)}</div>` : ''}
+              </td>
+              <td title="${escapeDockSimpleHtml(meta.location)}" style="color:#334155; font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeDockSimpleHtml(meta.location)}</td>
+              <td style="text-align:center; white-space:nowrap;"><span class="smarthire-req-mode-tag ${modeCls}">${escapeDockSimpleHtml(meta.workMode)}</span></td>
+              <td style="color:#0F172A; font-weight:600; font-size:10px; white-space:nowrap; font-variant-numeric:tabular-nums;">${escapeDockSimpleHtml(meta.deadline)}</td>
+            </tr>
+          `;
+        }).join('');
 
-    if (!preserveSelection || !selectedJob) {
-      selectedJob = filteredJobs[0];
-      select.value = selectedJob.id || selectedJob.reqId;
-    } else {
-      select.value = selectedJob.id || selectedJob.reqId;
+        tbody.querySelectorAll('tr[data-req-id]').forEach(tr => {
+          tr.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const reqId = tr.getAttribute('data-req-id');
+            const found = allJobs.find(j => String(j.id || j.reqId) === String(reqId));
+            if (found) {
+              selectedJob = found;
+              try {
+                if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
+                  chrome.storage.local.set({ selected_req_id: reqId });
+                }
+              } catch (_) {}
+              renderJobsSelect(true);
+              closeDockReqPopover();
+            }
+          });
+        });
+      }
     }
 
     updateJobDisplay();
@@ -3075,7 +3236,30 @@ ${(match.interviewQuestions || [
 
   function updateJobDisplay() {
     const info = document.getElementById('smarthire-req-info');
-    if (!selectedJob || !info) return;
+    const triggerMain = document.getElementById('smarthire-req-trigger-main');
+    if (!selectedJob) {
+      if (triggerMain) {
+        triggerMain.innerHTML = '<div class="smarthire-req-trigger-title">No open requisitions found</div><div class="smarthire-req-trigger-sub">Click Refresh to sync from SmartHire ATS</div>';
+      }
+      return;
+    }
+
+    const meta = getDockReqTableMeta(selectedJob);
+    const modeCls = meta.workMode === 'Remote' ? 'smarthire-req-mode-remote' : (meta.workMode === 'Hybrid' ? 'smarthire-req-mode-hybrid' : 'smarthire-req-mode-onsite');
+    const selId = selectedJob.id || selectedJob.reqId;
+
+    if (triggerMain) {
+      triggerMain.innerHTML = `
+        <div class="smarthire-req-trigger-title" title="#${escapeDockSimpleHtml(selId)} — ${escapeDockSimpleHtml(selectedJob.title || '')}"><span class="req-num">#${escapeDockSimpleHtml(selId)}</span> — ${escapeDockSimpleHtml(selectedJob.title || 'Requisition')}</div>
+        <div class="smarthire-req-trigger-sub">
+          <span style="overflow:hidden; text-overflow:ellipsis;">${escapeDockSimpleHtml(meta.location)}</span>
+          <span class="smarthire-req-mode-tag ${modeCls}">${escapeDockSimpleHtml(meta.workMode)}</span>
+          <span style="color:#0F172A; font-weight:600; flex-shrink:0;">Due ${escapeDockSimpleHtml(meta.deadline)}</span>
+        </div>
+      `;
+    }
+
+    if (!info) return;
 
     const bQueries = window.SmartHireMatchingEngine 
       ? window.SmartHireMatchingEngine.generateBooleanQueries(selectedJob)
@@ -3086,19 +3270,25 @@ ${(match.interviewQuestions || [
       : (selectedJob.skills || 'Core Skills');
 
     const primaryQuery = bQueries ? bQueries.primaryTemplate : generateBooleanQuery(selectedJob);
-    const locNotice = bQueries?.locationFilterNotice || (selectedJob.location || 'Remote');
+    const locNotice = bQueries?.locationFilterNotice || meta.location;
 
     info.innerHTML = `
-      <div style="font-weight:700; color:#0F172A; margin-bottom:3px;">#${selectedJob.id} · ${selectedJob.title}</div>
-      <div style="color:#64748B;"><strong>Location:</strong> ${selectedJob.location || 'Remote'} | <strong>Rate:</strong> ${selectedJob.rate || 'Open'}</div>
-      <div style="color:#2563EB; margin-top:2px;"><strong>Key Skills:</strong> ${skills}</div>
+      <div style="font-weight:700; color:#0F172A; margin-bottom:3px;">#${escapeDockSimpleHtml(selId)} · ${escapeDockSimpleHtml(selectedJob.title)}</div>
+      <div style="color:#64748B; display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+        <span><strong>Location:</strong> ${escapeDockSimpleHtml(meta.location)}</span>
+        <span>|</span>
+        <span class="smarthire-req-mode-tag ${modeCls}">${escapeDockSimpleHtml(meta.workMode)}</span>
+        <span>|</span>
+        <span><strong>Due:</strong> ${escapeDockSimpleHtml(meta.deadline)}</span>
+      </div>
+      <div style="color:#2563EB; margin-top:3px;"><strong>Key Skills:</strong> ${escapeDockSimpleHtml(skills)}</div>
       <div style="margin-top:6px; padding:6px 8px; background:#F1F5F9; border-radius:4px; border:1px solid #CBD5E1;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px;">
           <strong style="color:#1E293B; font-size:10px;">BOOLEAN SOURCING QUERY:</strong>
           <button type="button" id="smarthire-btn-copy-query" style="font-size:9.5px; padding:1px 6px; background:#FFFFFF; border:1px solid #CBD5E1; border-radius:3px; cursor:pointer; color:#2563EB; font-weight:700;">Copy</button>
         </div>
-        <div id="smarthire-query-text" style="font-family:monospace; font-size:10px; color:#334155; word-break:break-all; max-height:45px; overflow-y:auto;">${primaryQuery}</div>
-        ${bQueries?.mandatoryResidency ? `<div style="color:#92400E; font-size:9.5px; margin-top:4px; font-weight:600;">• ${locNotice}</div>` : ''}
+        <div id="smarthire-query-text" style="font-family:monospace; font-size:10px; color:#334155; word-break:break-all; max-height:45px; overflow-y:auto;">${escapeDockSimpleHtml(primaryQuery)}</div>
+        ${bQueries?.mandatoryResidency ? `<div style="color:#92400E; font-size:9.5px; margin-top:4px; font-weight:600;">• ${escapeDockSimpleHtml(locNotice)}</div>` : ''}
       </div>
     `;
 

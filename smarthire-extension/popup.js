@@ -352,11 +352,14 @@ document.addEventListener('DOMContentLoaded', () => {
       return (
         String(j.id || j.reqId || '').toLowerCase().includes(q) ||
         String(j.title || '').toLowerCase().includes(q) ||
+        String(j.client || j.customer || '').toLowerCase().includes(q) ||
         String(meta.location || '').toLowerCase().includes(q)
       );
     });
 
-    if (reqActiveBadge) reqActiveBadge.innerText = `${jobsList.length} Open`;
+    if (reqActiveBadge) reqActiveBadge.innerText = `${jobsList.length} Active`;
+    const popTitleEl = document.getElementById('reqPopoverTitle');
+    if (popTitleEl) popTitleEl.innerText = `Active Requisitions (${rows.length})`;
 
     if (rows.length === 0) {
       reqTableBody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:10px; color:#64748B;">No open requisitions match your filter.</td></tr>';
@@ -367,16 +370,20 @@ document.addEventListener('DOMContentLoaded', () => {
     reqTableBody.innerHTML = rows.map(j => {
       const id = String(j.id || j.reqId);
       const title = j.title || j.positionTitle || 'Requisition';
+      const client = j.client && !/^infoorigin|verified client$/i.test(j.client) ? j.client : (j.customer || '');
       const meta = getReqTableMeta(j);
       const modeCls = meta.workMode === 'Remote' ? 'req-mode-remote' : (meta.workMode === 'Hybrid' ? 'req-mode-hybrid' : 'req-mode-onsite');
       const isSel = id === selId;
       return `
         <tr data-req-id="${escapeSimpleHtml(id)}" class="${isSel ? 'selected' : ''}">
           <td style="font-weight:700; color:#1D4ED8;">#${escapeSimpleHtml(id)}</td>
-          <td title="${escapeSimpleHtml(title)}" style="font-weight:600;">${escapeSimpleHtml(title)}</td>
+          <td title="${escapeSimpleHtml(title)}">
+            <div class="req-role-title" style="font-weight:${isSel ? '700' : '600'};">${escapeSimpleHtml(title)}</div>
+            ${client ? `<div class="req-role-client">${escapeSimpleHtml(client)}</div>` : ''}
+          </td>
           <td title="${escapeSimpleHtml(meta.location)}" style="color:#475569;">${escapeSimpleHtml(meta.location)}</td>
           <td style="text-align:center;"><span class="req-mode-tag ${modeCls}">${escapeSimpleHtml(meta.workMode)}</span></td>
-          <td style="color:#334155;">${escapeSimpleHtml(meta.deadline)}</td>
+          <td style="color:#0F172A; font-weight:600; font-variant-numeric:tabular-nums;">${escapeSimpleHtml(meta.deadline)}</td>
         </tr>
       `;
     }).join('');
@@ -463,7 +470,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (reqPickerSelectedLabel && job) {
       const id = job.id || job.reqId;
       const meta = getReqTableMeta(job);
-      reqPickerSelectedLabel.innerText = `#${id} · ${job.title || 'Requisition'} (${meta.location})`;
+      const modeCls = meta.workMode === 'Remote' ? 'req-mode-remote' : (meta.workMode === 'Hybrid' ? 'req-mode-hybrid' : 'req-mode-onsite');
+      reqPickerSelectedLabel.innerHTML = `
+        <div class="req-trigger-line1"><span style="color:#1D4ED8;">#${escapeSimpleHtml(id)}</span> — ${escapeSimpleHtml(job.title || 'Requisition')}</div>
+        <div class="req-trigger-line2">
+          <span style="overflow:hidden; text-overflow:ellipsis;">${escapeSimpleHtml(meta.location)}</span>
+          <span class="req-mode-tag ${modeCls}">${escapeSimpleHtml(meta.workMode)}</span>
+          <span style="color:#0F172A; font-weight:600; flex-shrink:0;">Due ${escapeSimpleHtml(meta.deadline)}</span>
+        </div>
+      `;
       reqPickerSelectedLabel.title = `#${id} · ${job.title || ''} (${meta.location} · ${meta.workMode} · Due ${meta.deadline})`;
     }
     if (window.SmartHireMatchingEngine && window.SmartHireMatchingEngine.sessionCache) {
