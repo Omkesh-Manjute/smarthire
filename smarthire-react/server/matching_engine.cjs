@@ -112,8 +112,19 @@
       if (!rawText) return '';
       let text = String(rawText);
 
-      // 1. Remove accessibility & Monster/Dice card boilerplates
+      // 1. Remove script/Next.js SSR artifacts, accessibility & Monster/Dice card boilerplates
       text = text
+        .replace(/\(function\s*\([^)]*\)\s*\{[\s\S]*?\}\s*\)\s*\([^)]*\)\s*;?/gi, ' ')
+        .replace(/requestAnimationFrame\s*\(\s*function\s*\([^)]*\)\s*\{[^}]*\}\s*\)\s*;?/gi, ' ')
+        .replace(/requestAnimationFrame\s*\([^\n;]*\)\s*;?/gi, ' ')
+        .replace(/\$RT\s*=\s*performance\.now\(\)\s*;?/gi, ' ')
+        .replace(/self\.__next_f\.push\([^\n]*\)/gi, ' ')
+        .replace(/__NEXT_DATA__[^\n]*/gi, ' ')
+        .replace(/Back\s+To\s+TalentSearch/gi, ' ')
+        .replace(/Unbiased\s+sourcing\s+(?:on|off)/gi, ' ')
+        .replace(/Contact\s*Message\s*Email\s*Phone\s*Number/gi, ' ')
+        .replace(/([a-z])(Highlights|Preferred Title|Desired Work Type|Work Authorization|Years of experience|Willing to Relocate)/g, '$1\n$2')
+        .replace(/(Highlights|Preferred Title|Desired Work Type|Work Authorization|Years of experience|Willing to Relocate)([A-Z])/g, '$1: $2')
         .replace(/Select\s+a\s+Card\s+Number-\d+,?\s*/gi, '')
         .replace(/Open\s*In\s*New\s*Tab/gi, '')
         .replace(/Favorite/gi, '')
@@ -2047,6 +2058,462 @@ Website: http://www.coolsofttech.com`;
     };
   }
 
+  // =========================================================================
+  // 5b. UNIVERSAL SEARCH OUTREACH EMAIL BUILDER (HTML Card + Plain Text)
+  // =========================================================================
+
+  function escapeEmailHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function scrubOutreachConfidential(rawText, jobMeta) {
+    let out = String(rawText || '');
+    if (!out) return '';
+    // Strip client/agency names when present
+    const clientCandidates = [];
+    const rawClient = String((jobMeta && (jobMeta.client || jobMeta.customer || jobMeta.agency)) || '').trim();
+    if (rawClient && !/direct\s*client|enterprise\s*client|talent\s*pool|independent/i.test(rawClient)) {
+      clientCandidates.push(rawClient);
+      const noParens = rawClient.replace(/\([^)]*\)/g, '').trim();
+      if (noParens && noParens.length >= 3) clientCandidates.push(noParens);
+    }
+    clientCandidates.forEach((c) => {
+      const escaped = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '');
+    });
+
+    out = out
+      .replace(/(?:bill\s*rate|pay\s*rate|hourly\s*rate|target\s*rate|rate|salary|budget|compensation)\s*[:=-]?\s*\$?\s*\d+(?:\.\d+)?(?:\s*[\/\-]\s*(?:hr|hour|yr|year|annum))?/gi, '')
+      .replace(/\$\s*\d+(?:\.\d{1,2})?\s*(?:[\/\-]\s*(?:hr|hour|yr|year|annum)|(?:\s*(?:per|\/)\s*(?:hr|hour)))/gi, '')
+      .replace(/\b\d{2,3}(?:\s*-\s*\d{2,3})?\s*[\/\-]\s*hr\b/gi, '')
+      .replace(/\b(?:req|requisition|job\s*id|req\s*#|req\s*id|position\s*(?:id|number|#))\s*[:#=-]?\s*#?[A-Za-z0-9\-]*\d+[A-Za-z0-9\-]*/gi, '')
+      .replace(/#\d{4,8}\b/g, '')
+      .replace(/\b1[56]\d{4}\b/g, '')
+      .replace(/Submission\s*deadline\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
+      .replace(/Start\s*date\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
+      .replace(/End\s*date\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
+      .replace(/Client\s*Info\s*:\s*[^:\n\r*]+(?=(?:\bNote\b|\bStart\b|\bEnd\b|\bDescription\b|\bSubmission\b|\*)|$)/gi, '')
+      .replace(/as well as a vendor present at beginning of virtual interview to validate candidate\.?/gi, '')
+      .replace(/A screenshot photo of candidate will be required for any interviews\.?/gi, '')
+      .replace(/This requirement is non-negotiable\.?/gi, '')
+      .replace(/\(\s*non[- ]negotiable\s*\)/gi, '')
+      .replace(/Why is this position open\s*\([^)]*\)\?\s*[^\n\r]+/gi, '')
+      .replace(/[=-]{5,}/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    return out;
+  }
+
+  function formatEmailLineWithBold(rawStr) {
+    const esc = escapeEmailHtml(String(rawStr || '').trim());
+    const colonIdx = esc.indexOf(':');
+    let withLabel = esc;
+    if (colonIdx > 1 && colonIdx <= 64 && !/^https?:/i.test(esc)) {
+      withLabel = `<strong style="color:#0F172A;">${esc.slice(0, colonIdx + 1)}</strong>${esc.slice(colonIdx + 1)}`;
+    }
+    return withLabel.replace(
+      /(\b\d+\s*(?:\+|-\s*\d+)?\s*(?:years?|yrs?)\b|\b(?:SQL|MSSQL|MS SQL|MySQL|PostgreSQL|Oracle|NoSQL|Snowflake|\.NET\s*Core|\.NET|ASP\.NET|C#|Java\b|Python|JavaScript|TypeScript|React|Angular|Node\.js|AWS|Azure|GCP|Docker|Kubernetes|Terraform|CI\/CD|DevOps|JIRA|Agile|Scrum|PMBOK|PMO|BRD|FRD|RTM|UAT|SDLC|REST\s*APIs?|Microservices|SAML|SSO|IIS|Linux|Windows\s*Server|Power\s*BI|Tableau|SharePoint|ServiceNow|Salesforce|HIPAA|WCAG|HL7|Selenium|Postman|ERP|QAQC)\b)/gi,
+      '<strong style="color:#0F172A;">$1</strong>'
+    );
+  }
+
+  function isEmailSubheadingLine(line) {
+    const t = String(line || '').trim();
+    if (t.length < 6 || t.length > 90) return false;
+    if (/^[A-Z][A-Z0-9\s/,&()\-]{5,}:?$/.test(t)) return true;
+    if (/^(?:knowledge,?\s*skills(?:\s+and\s+abilities)?(?:\s*\/\s*competencies)?|required\s+qualifications(?:\s*&\s*skills)?|preferred\s+qualifications(?:\s*&\s*skills)?|minimum\s+qualifications|desired\s+skills|duties\s*&\s*responsibilities|responsibilities|about\s+the\s+role)\s*:?$/i.test(t)) return true;
+    return false;
+  }
+
+  function formatSignatureHtmlBlock(sigStr) {
+    const lines = String(sigStr || '').split(/\r?\n/);
+    const hasSalutation = /^\s*(?:with\s*regards|best\s*regards|thanks|warm\s*regards|regards|sincerely)/i.test(lines[0] || '');
+    const prefixLine = hasSalutation ? '' : '<div style="margin-bottom:4px; color:#334155;">Best regards,</div>';
+    const bodyLines = lines.map((rawLine, idx) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) return '<div style="height:6px;"></div>';
+      const escaped = escapeEmailHtml(trimmed)
+        .replace(/(https?:\/\/[^\s<]+)/gi, '<a href="$1" style="color:#2563EB; text-decoration:none;">$1</a>')
+        .replace(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '<a href="mailto:$1" style="color:#2563EB; text-decoration:none;">$1</a>');
+      const isNameLine = (idx === 0 && !hasSalutation) || (idx <= 2 && hasSalutation && idx > 0);
+      return `<div style="${isNameLine ? 'font-weight:700; color:#0F172A;' : 'color:#334155;'} line-height:1.55;">${escaped}</div>`;
+    }).join('');
+    return `<div style="margin-top:18px; padding-top:12px; border-top:1px solid #E2E8F0; font-size:13px;">${prefixLine}${bodyLines}</div>`;
+  }
+
+  function buildSummaryBoxHtmlBlock(boxRows) {
+    if (!Array.isArray(boxRows) || boxRows.length === 0) return '';
+    return `
+  <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%; border-collapse:separate; border-spacing:0; background-color:#F8FAFC; border:1px solid #CBD5E1; border-left:4px solid #2563EB; border-radius:8px; margin:14px 0 18px 0;">
+    <tbody>
+      <tr>
+        <td style="padding:12px 16px 6px 16px; font-size:11px; font-weight:700; color:#1E40AF; text-transform:uppercase; letter-spacing:0.06em; border-bottom:1px solid #E2E8F0;" colspan="2">
+          Position Summary
+        </td>
+      </tr>
+      ${boxRows.map((row, idx) => `
+      <tr>
+        <td style="padding:${idx === 0 ? '10px' : '6px'} 12px ${idx === boxRows.length - 1 ? '10px' : '6px'} 16px; width:155px; font-size:12.5px; font-weight:600; color:#475569; vertical-align:top;${idx < boxRows.length - 1 ? ' border-bottom:1px solid #EEF2F7;' : ''}">
+          ${escapeEmailHtml(row.label)}
+        </td>
+        <td style="padding:${idx === 0 ? '10px' : '6px'} 16px ${idx === boxRows.length - 1 ? '10px' : '6px'} 8px; font-size:13px; font-weight:700; color:#0F172A; vertical-align:top;${idx < boxRows.length - 1 ? ' border-bottom:1px solid #EEF2F7;' : ''}">
+          ${row.label === 'Work Mode'
+            ? `<span style="display:inline-block; background-color:#DBEAFE; color:#1D4ED8; padding:2px 8px; border-radius:4px; font-size:12px; font-weight:700;">${escapeEmailHtml(row.value)}</span>`
+            : escapeEmailHtml(row.value)}
+        </td>
+      </tr>`).join('')}
+    </tbody>
+  </table>`;
+  }
+
+  function renderUniversalBulletListHtml(items) {
+    const liHtml = items.map((item, idx) => {
+      if (isEmailSubheadingLine(item)) {
+        return `<li style="list-style:none; margin-left:-20px; margin-top:${idx === 0 ? '4px' : '16px'}; margin-bottom:8px; font-size:12.5px; font-weight:700; color:#0F172A; text-transform:uppercase; letter-spacing:0.03em;">${escapeEmailHtml(item)}</li>`;
+      }
+      return `<li style="margin-bottom:8px; line-height:1.68;">${formatEmailLineWithBold(item)}</li>`;
+    }).join('');
+    return `<ul style="margin:0 0 14px 0; padding-left:20px;">${liHtml}</ul>`;
+  }
+
+  function splitSentencesToBullets(text, maxCount = 12) {
+    if (!text) return [];
+    const cleaned = String(text)
+      .replace(/\r\n/g, '\n')
+      .replace(/[•\u2022\u2023\u25E6\u2043\u2219]/g, '\n• ')
+      .replace(/\s+\*\s+/g, '\n• ')
+      .replace(/(?:^|\n)\s*-\s+/g, '\n• ')
+      .replace(/(?:^|\n)\s*\d{1,2}\.\s+/g, '\n• ');
+
+    const blocks = cleaned.split('\n')
+      .map(l => l.replace(/^[•\s\-*]+/, '').trim())
+      .filter(l => l.length >= 10 && !/^[=-]{3,}$/.test(l) && !/equal opportunity employer|affirmative action|does not discriminate/i.test(l));
+
+    const out = [];
+    for (const block of blocks) {
+      if (block.length > 210 && /[.?!]\s+[A-Z]/.test(block)) {
+        const sents = block.split(/(?<=[.?!])\s+(?=[A-Z])/).map(s => s.trim()).filter(s => s.length >= 18);
+        for (const s of sents) {
+          out.push(s.replace(/\s+/g, ' ').trim());
+          if (out.length >= maxCount) break;
+        }
+      } else {
+        out.push(block.replace(/\s+/g, ' ').trim());
+      }
+      if (out.length >= maxCount) break;
+    }
+    return Array.from(new Set(out));
+  }
+
+  function computeDurationText(startDate, endDate, fallback) {
+    if (fallback && String(fallback).trim()) return String(fallback).trim();
+    if (!startDate || !endDate) return '';
+    const d1 = new Date(startDate);
+    const d2 = new Date(endDate);
+    if (isNaN(d1.getTime()) || isNaN(d2.getTime()) || d2 <= d1) return '';
+    const months = Math.max(1, Math.round((d2 - d1) / (1000 * 60 * 60 * 24 * 30.44)));
+    if (months >= 12) {
+      const yrs = Math.floor(months / 12);
+      const rem = months % 12;
+      return rem > 0 ? `${yrs} yr${yrs > 1 ? 's' : ''} ${rem} mo${rem > 1 ? 's' : ''}` : `${yrs} yr${yrs > 1 ? 's' : ''}+`;
+    }
+    return `${months} months`;
+  }
+
+  /**
+   * Builds the exact Universal Search outreach email structure (HTML card + clean plain text).
+   * Shared across SmartHire extension single & bulk outreach composers.
+   */
+  function buildUniversalOutreachEmail(jobInput, candidateName = 'Candidate', recruiter = {}) {
+    const job = (typeof jobInput === 'string') ? { description: jobInput } : (jobInput || {});
+    const rawTitle = String(job.title || job.positionTitle || 'Technical Specialist').trim();
+    const cleanTitle = cleanJobTitleForSearch(rawTitle) || 'Technical Specialist';
+    const scrubbedTitle = scrubOutreachConfidential(rawTitle, job) || cleanTitle;
+    const rawSourceText = String(job.rawDescription || job.description || job.fullDescription || '');
+
+    // Resolve Work Mode (Remote / Hybrid / Onsite)
+    const rawModeText = `${job.workMode || ''} ${rawSourceText}`.toLowerCase();
+    let resolvedWorkMode = job.workMode || 'Onsite';
+    if (/\bremote\b/i.test(job.workMode || '') || /\b100%\s*remote\b|\bfully\s*remote\b/i.test(rawModeText)) {
+      resolvedWorkMode = 'Remote';
+    } else if (/\bhybrid\b/i.test(rawModeText)) {
+      resolvedWorkMode = 'Hybrid';
+    } else if (/\bonsite\b|\bon-site\b|\bin-office\b|\bin\s*office\b/i.test(rawModeText)) {
+      resolvedWorkMode = 'Onsite';
+    } else if (['contract', 'full-time', 'c2c', 'w2'].includes(String(resolvedWorkMode).toLowerCase())) {
+      resolvedWorkMode = 'Onsite';
+    }
+
+    const resolvedLocation = String(job.location || (job.city ? `${job.city}${job.state ? `, ${job.state}` : ''}` : '') || '').trim();
+    const durationVal = computeDurationText(job.startDate, job.endDate, job.duration);
+
+    let interviewType = String(job.interviewType || '').trim();
+    if (!interviewType) {
+      const ivMatch = rawSourceText.match(/Interview(?:\s*Type|\s*Process)?\s*[:=-]\s*([^\n\r.]{3,65})/i);
+      if (ivMatch) interviewType = scrubOutreachConfidential(ivMatch[1], job);
+    }
+
+    const hasModeInTitle = new RegExp(`\\b${resolvedWorkMode}\\b`, 'i').test(scrubbedTitle);
+    const subject = `Immediate Opportunity: ${scrubbedTitle}${hasModeInTitle ? '' : ` (${resolvedWorkMode}${resolvedLocation ? ` - ${resolvedLocation}` : ''})`}`;
+
+    const boxRows = [
+      { label: 'Position Title', value: scrubbedTitle },
+      ...(durationVal ? [{ label: 'Duration', value: durationVal }] : []),
+      ...(resolvedLocation ? [{ label: 'Location', value: resolvedLocation }] : []),
+      ...(resolvedWorkMode ? [{ label: 'Work Mode', value: resolvedWorkMode }] : []),
+      ...(interviewType ? [{ label: 'Interview Type', value: interviewType }] : [])
+    ];
+
+    const isConfidentialLine = (line) =>
+      /\b(?:submission\s*deadline|requisition\s*id|req\s*#|target\s*rate|bill\s*rate|pay\s*rate)\b|\$\s*\d+(?:\.\d{1,2})?\s*\/\s*hr/i.test(line);
+
+    // Parse raw JD into summary, responsibilities, requiredSkills, preferredSkills
+    const sanitizedDesc = rawSourceText
+      .replace(/Submission\s*deadline\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
+      .replace(/Start\s*date\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
+      .replace(/End\s*date\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
+      .replace(/Client\s*Info\s*:\s*[^\n\r]+/gi, '')
+      .replace(/We are an equal opportunity employer[\s\S]*$/i, '')
+      .trim();
+
+    const extractSection = (rx) => {
+      const m = sanitizedDesc.match(rx);
+      return m && m[1] ? m[1].trim() : '';
+    };
+
+    const stopLookahead = '(?=(?:\\n\\s*)?(?:Key\\s+Roles|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities|Daily\\s+Duties|Required\\s+(?:Qualifications|Skills)|Minimum\\s+Qualifications|Qualifications|Preferred\\s+(?:Qualifications|Skills)|Nice\\s+to\\s+Have|Desired\\s+Skills|Education|Work\\s+Schedule|Interview\\s+Process)\\s*(?:\\([^)]*\\))?\\s*:|$)';
+    const noteText = extractSection(new RegExp(`(?:Note|Key\\s+Notes|Work\\s+Schedule)\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+    const respText = extractSection(new RegExp(`(?:Key\\s+Roles\\s*&\\s*Responsibilities|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities|Daily\\s+Duties)\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+    const reqText = extractSection(new RegExp(`(?:Required\\s+(?:Qualifications|Skills)|Minimum\\s+Qualifications|Key\\s+Qualifications|Qualifications)\\s*(?:\\([^)]*\\))?\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+    const prefText = extractSection(new RegExp(`(?:Preferred\\s+(?:Qualifications|Skills)|Desired\\s+Skills|Nice\\s+to\\s+Have)\\s*(?:\\([^)]*\\))?\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+    const descOnlyText = extractSection(new RegExp(`(?:Position\\s+Summary|About\\s+the\\s+Role|Description|Scope\\s+of\\s+(?:the\\s+)?(?:project|work))\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+
+    let cleanSummaryText = '';
+    let safeResponsibilities = [];
+    let safeReqSkills = [];
+    let safePrefSkills = [];
+
+    if (respText || reqText || prefText) {
+      cleanSummaryText = scrubOutreachConfidential(descOnlyText || '', job);
+      safeResponsibilities = splitSentencesToBullets(respText, 12);
+      safeReqSkills = splitSentencesToBullets(reqText, 12);
+      safePrefSkills = splitSentencesToBullets(prefText, 8);
+    } else {
+      const sourceBody = descOnlyText || sanitizedDesc;
+      const sentences = splitSentencesToBullets(sourceBody, 18);
+      const sumBucket = [];
+      sentences.forEach((s) => {
+        const sl = s.toLowerCase();
+        if (/must have|required skill|proficient in|solid understanding|minimum.*years|bachelor|degree in|strong.*experience/i.test(sl)) {
+          safeReqSkills.push(s);
+        } else if (/preferred|nice to have|plus\b|familiarity with|desired/i.test(sl)) {
+          safePrefSkills.push(s);
+        } else if (/responsible for|oversee|manage|plan|direct|coordinat|develop|implement|design|lead|prepare|collaborat|deliver|ensur|maintain|analyz|perform|build|test|support/i.test(sl)) {
+          safeResponsibilities.push(s);
+        } else if (sumBucket.length < 2) {
+          sumBucket.push(s);
+        } else {
+          safeResponsibilities.push(s);
+        }
+      });
+      cleanSummaryText = sumBucket.join(' ');
+    }
+
+    // Add work schedule/interview note bullet if informative
+    if (noteText) {
+      const noteBullets = splitSentencesToBullets(noteText, 4);
+      noteBullets.forEach(nb => {
+        const cleanedNote = scrubOutreachConfidential(nb, job);
+        if (cleanedNote && /hybrid|onsite|remote|schedule|interview/i.test(cleanedNote)) {
+          safeResponsibilities.unshift(cleanedNote);
+        }
+      });
+    }
+
+    // Fallback required skills from job.skills array when JD had no explicit qualifications section
+    if (safeReqSkills.length === 0 && Array.isArray(job.skills) && job.skills.length > 0) {
+      safeReqSkills = job.skills.map(s => `Strong hands-on experience with ${String(s).trim()}.`).slice(0, 8);
+    }
+
+    safeResponsibilities = safeResponsibilities.map(r => scrubOutreachConfidential(r, job)).filter(r => r && r.length > 8 && !isConfidentialLine(r));
+    safeReqSkills = safeReqSkills.map(s => scrubOutreachConfidential(s, job)).filter(s => s && s.length > 4 && !isConfidentialLine(s));
+    safePrefSkills = safePrefSkills.map(s => scrubOutreachConfidential(s, job)).filter(s => s && s.length > 4 && !isConfidentialLine(s));
+    cleanSummaryText = scrubOutreachConfidential(cleanSummaryText, job)
+      .replace(/POSITION OVERVIEW[\s\S]*?(?=\n\n|$)/i, '')
+      .trim();
+
+    const recipientName = String(candidateName || 'Candidate').replace(/\(.*\)/g, '').trim() || 'Candidate';
+    const recName = String(recruiter.displayName || recruiter.name || '').trim() || 'Technical Recruiter';
+    const recEmail = String(recruiter.fromEmail || recruiter.email || '').trim() || 'recruiting@coolsofttech.com';
+    const fallbackSignature = `${recName}\nTechnical Recruiter | COOLSOFT LLC\nEmail: ${recEmail}\nWebsite: http://www.coolsofttech.com`;
+    const finalSignatureText = String(recruiter.signature || '').trim() || fallbackSignature;
+    const plainSigPrefix = /^\s*(?:with\s*regards|best\s*regards|thanks|warm\s*regards|regards|sincerely)/i.test(finalSignatureText)
+      ? ''
+      : 'Best regards,\n';
+
+    const formatPlainList = (items) => items.map((item, idx) =>
+      isEmailSubheadingLine(item) ? `${idx > 0 ? '\n' : ''}${item}` : `• ${item}`
+    ).join('\n');
+
+    const textSections = [];
+    if (boxRows.length > 0) {
+      const boxLines = boxRows.map(r => `  • ${r.label}: ${r.value}`).join('\n');
+      textSections.push(`+--------------------------------------------------+\n  POSITION SUMMARY\n${boxLines}\n+--------------------------------------------------+`);
+    }
+    if (cleanSummaryText) {
+      textSections.push(`ABOUT THE ROLE\n${cleanSummaryText}`);
+    }
+    if (safeResponsibilities.length > 0) {
+      textSections.push('KEY ROLES & RESPONSIBILITIES\n' + formatPlainList(safeResponsibilities));
+    }
+    if (safeReqSkills.length > 0) {
+      textSections.push('REQUIRED QUALIFICATIONS & SKILLS\n' + formatPlainList(safeReqSkills));
+    }
+    if (safePrefSkills.length > 0) {
+      textSections.push('PREFERRED QUALIFICATIONS\n' + formatPlainList(safePrefSkills));
+    }
+
+    const body = `Hi ${recipientName},
+
+I hope this email finds you well.
+
+I wanted to reach out regarding an immediate ${resolvedWorkMode} opening for a ${scrubbedTitle} role${resolvedLocation ? ` in ${resolvedLocation}` : ''} that aligns closely with your background.
+
+${textSections.join('\n\n')}
+
+If you are interested and available, please reply with your updated resume, best contact number, and availability for an interview.
+
+Looking forward to hearing from you.
+
+${plainSigPrefix}${finalSignatureText}`;
+
+    const summaryParagraphsHtml = cleanSummaryText
+      ? cleanSummaryText
+          .split(/\n{1,2}/)
+          .map(p => p.trim())
+          .filter(Boolean)
+          .map(p => isEmailSubheadingLine(p)
+            ? `<div style="margin:14px 0 6px 0; font-size:12.5px; font-weight:700; color:#0F172A; text-transform:uppercase; letter-spacing:0.03em;">${escapeEmailHtml(p)}</div>`
+            : `<p style="margin:0 0 10px 0; line-height:1.72; color:#334155;">${formatEmailLineWithBold(p)}</p>`)
+          .join('')
+      : '';
+
+    const headingStyle = 'font-size:13px; font-weight:700; color:#0F172A; margin:18px 0 8px 0; padding-bottom:4px; border-bottom:1px solid #E2E8F0; text-transform:uppercase; letter-spacing:0.04em;';
+
+    const html = `<div style="font-family:'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; font-size:13.5px; line-height:1.7; color:#1E293B;">
+  <p style="margin:0 0 10px 0;">Hi <strong>${escapeEmailHtml(recipientName)}</strong>,</p>
+  <p style="margin:0 0 10px 0;">I hope this email finds you well.</p>
+  <p style="margin:0 0 12px 0;">I wanted to reach out regarding an immediate <strong>${escapeEmailHtml(resolvedWorkMode)}</strong> opening for a <strong>${escapeEmailHtml(scrubbedTitle)}</strong> role${resolvedLocation ? ` in <strong>${escapeEmailHtml(resolvedLocation)}</strong>` : ''} that aligns closely with your background.</p>
+  ${buildSummaryBoxHtmlBlock(boxRows)}
+  ${summaryParagraphsHtml ? `<div style="${headingStyle}">About the Role</div>${summaryParagraphsHtml}` : ''}
+  ${safeResponsibilities.length > 0 ? `<div style="${headingStyle}">Key Roles &amp; Responsibilities</div>${renderUniversalBulletListHtml(safeResponsibilities)}` : ''}
+  ${safeReqSkills.length > 0 ? `<div style="${headingStyle}">Required Qualifications &amp; Skills</div>${renderUniversalBulletListHtml(safeReqSkills)}` : ''}
+  ${safePrefSkills.length > 0 ? `<div style="${headingStyle}">Preferred Qualifications</div>${renderUniversalBulletListHtml(safePrefSkills)}` : ''}
+  <p style="margin:16px 0 10px 0;">If you are interested and available, please reply with your <strong>updated resume</strong>, <strong>best contact number</strong>, and <strong>availability for an interview</strong>.</p>
+  <p style="margin:0 0 10px 0;">Looking forward to hearing from you.</p>
+  ${formatSignatureHtmlBlock(finalSignatureText)}
+</div>`;
+
+    return {
+      cleanTitle: scrubbedTitle,
+      subject,
+      body,
+      html
+    };
+  }
+
+  /**
+   * Re-renders Universal Search HTML from an edited plain-text draft so recruiter edits are always preserved.
+   */
+  function convertOutreachTextToHtml(plainText) {
+    const raw = String(plainText || '').replace(/\r\n/g, '\n');
+    const headingStyle = 'font-size:13px; font-weight:700; color:#0F172A; margin:18px 0 8px 0; padding-bottom:4px; border-bottom:1px solid #E2E8F0; text-transform:uppercase; letter-spacing:0.04em;';
+
+    // Extract +----+ POSITION SUMMARY box if present
+    const boxMatch = raw.match(/\+[-]+\+\n\s*POSITION SUMMARY\n([\s\S]*?)\n\+[-]+\+/i);
+    let working = raw;
+    let boxHtml = '';
+    if (boxMatch) {
+      const boxRows = boxMatch[1].split('\n').map(l => l.replace(/^\s*[•\-*]\s*/, '').trim()).filter(Boolean).map(line => {
+        const idx = line.indexOf(':');
+        if (idx > 0) return { label: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() };
+        return null;
+      }).filter(Boolean);
+      boxHtml = buildSummaryBoxHtmlBlock(boxRows);
+      working = raw.replace(boxMatch[0], '[[__SMARTHIRE_SUMMARY_BOX__]]');
+    }
+
+    // Separate signature footer if salutation exists near the end
+    const sigIdx = working.search(/\n(?:Best regards,|Warm regards,|With regards,|Regards,|Sincerely,|Thanks & regards,|Thanks,)\s*\n/i);
+    let mainPart = working;
+    let sigHtml = '';
+    if (sigIdx > 0) {
+      const sigText = working.slice(sigIdx).trim();
+      mainPart = working.slice(0, sigIdx).trim();
+      sigHtml = formatSignatureHtmlBlock(sigText);
+    }
+
+    const blocks = mainPart.split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
+    const outParts = [];
+
+    blocks.forEach((block) => {
+      if (block === '[[__SMARTHIRE_SUMMARY_BOX__]]') {
+        outParts.push(boxHtml);
+        return;
+      }
+      const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
+      if (lines.length === 0) return;
+
+      const first = lines[0];
+      if (/^(?:ABOUT THE ROLE|KEY ROLES & RESPONSIBILITIES|REQUIRED QUALIFICATIONS & SKILLS|PREFERRED QUALIFICATIONS|KEY QUALIFICATIONS & SKILLS|JOB RESPONSIBILITIES & SCOPE|WORK SCHEDULE & INTERVIEW DETAILS)$/i.test(first)) {
+        outParts.push(`<div style="${headingStyle}">${escapeEmailHtml(first)}</div>`);
+        const rest = lines.slice(1);
+        const bulletItems = rest.filter(l => /^[•\-*]\s+/.test(l)).map(l => l.replace(/^[•\-*]\s+/, '').trim());
+        const nonBullets = rest.filter(l => !/^[•\-*]\s+/.test(l));
+        if (nonBullets.length > 0 && bulletItems.length === 0) {
+          nonBullets.forEach(nb => outParts.push(`<p style="margin:0 0 10px 0; line-height:1.72; color:#334155;">${formatEmailLineWithBold(nb)}</p>`));
+        } else {
+          if (nonBullets.length > 0) {
+            nonBullets.forEach(nb => outParts.push(`<p style="margin:0 0 8px 0; line-height:1.68; color:#334155;">${formatEmailLineWithBold(nb)}</p>`));
+          }
+          if (bulletItems.length > 0) {
+            outParts.push(renderUniversalBulletListHtml(bulletItems));
+          }
+        }
+        return;
+      }
+
+      if (lines.every(l => /^[•\-*]\s+/.test(l))) {
+        outParts.push(renderUniversalBulletListHtml(lines.map(l => l.replace(/^[•\-*]\s+/, '').trim())));
+        return;
+      }
+
+      if (/^Hi\s+/i.test(first)) {
+        const namePart = escapeEmailHtml(first.replace(/^Hi\s+/i, '').replace(/,$/, ''));
+        outParts.push(`<p style="margin:0 0 10px 0;">Hi <strong>${namePart}</strong>,</p>`);
+        lines.slice(1).forEach(l => outParts.push(`<p style="margin:0 0 10px 0; line-height:1.68;">${formatEmailLineWithBold(l)}</p>`));
+        return;
+      }
+
+      lines.forEach(l => {
+        if (l === '[[__SMARTHIRE_SUMMARY_BOX__]]') {
+          outParts.push(boxHtml);
+        } else if (/^[•\-*]\s+/.test(l)) {
+          outParts.push(renderUniversalBulletListHtml([l.replace(/^[•\-*]\s+/, '').trim()]));
+        } else {
+          outParts.push(`<p style="margin:0 0 10px 0; line-height:1.68; color:#1E293B;">${formatEmailLineWithBold(l)}</p>`);
+        }
+      });
+    });
+
+    return `<div style="font-family:'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, sans-serif; font-size:13.5px; line-height:1.7; color:#1E293B;">\n${outParts.join('\n')}\n${sigHtml}\n</div>`;
+  }
+
   function generateBooleanQueries(job, options = {}) {
     const rawTitle = (job?.title || '').trim();
     const cleanTitle = cleanJobTitleForSearch(rawTitle) || 'Technical Specialist';
@@ -2370,6 +2837,8 @@ Website: http://www.coolsofttech.com`;
     cleanJobTitleForSearch,
     cleanJobTitle: cleanJobTitleForSearch,
     formatJobDescriptionForOutreach,
+    buildUniversalOutreachEmail,
+    convertOutreachTextToHtml,
     normalizeJobDescription: JdRequirementParser.parseJobDescription.bind(JdRequirementParser),
     generateBooleanQueries,
     verifyAndClassifyResume: ResumeEvidenceExtractor.verifyAndClassify.bind(ResumeEvidenceExtractor),

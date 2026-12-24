@@ -85,6 +85,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const popupCompTitle = document.getElementById('popupCompTitle');
   const popupCompSubject = document.getElementById('popupCompSubject');
   const popupCompBody = document.getElementById('popupCompBody');
+  const popupCompPreview = document.getElementById('popupCompPreview');
+  const popupCompTabPreview = document.getElementById('popupCompTabPreview');
+  const popupCompTabEdit = document.getElementById('popupCompTabEdit');
   const popupCompStatus = document.getElementById('popupCompStatus');
   const popupCompCancel = document.getElementById('popupCompCancel');
   const popupCompSend = document.getElementById('popupCompSend');
@@ -99,6 +102,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const popupBulkTitle = document.getElementById('popupBulkTitle');
   const popupBulkSubject = document.getElementById('popupBulkSubject');
   const popupBulkBody = document.getElementById('popupBulkBody');
+  const popupBulkPreview = document.getElementById('popupBulkPreview');
+  const popupBulkTabPreview = document.getElementById('popupBulkTabPreview');
+  const popupBulkTabEdit = document.getElementById('popupBulkTabEdit');
+  let cachedEmailConfig = null;
+  let activePopupDraftHtml = '';
+  let activePopupDraftBodyRaw = '';
+  let activeBulkDraftHtml = '';
+  let activeBulkDraftBodyRaw = '';
   const popupBulkProgressContainer = document.getElementById('popupBulkProgressContainer');
   const popupBulkProgressBar = document.getElementById('popupBulkProgressBar');
   const popupBulkLiveLog = document.getElementById('popupBulkLiveLog');
@@ -108,6 +119,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const portalBadge = document.getElementById('portalBadge');
   const portalName = document.getElementById('portalName');
+  const openSidePanelBtn = document.getElementById('openSidePanelBtn');
+  const openPopoutWindowBtn = document.getElementById('openPopoutWindowBtn');
+  const urlMode = new URLSearchParams(window.location.search).get('mode') || 'popup';
+  document.body.classList.add(`mode-${urlMode}`);
+  if (urlMode === 'sidepanel' && openSidePanelBtn) openSidePanelBtn.style.display = 'none';
+  if (urlMode === 'window' && openPopoutWindowBtn) openPopoutWindowBtn.style.display = 'none';
   const jobSelect = document.getElementById('jobSelect');
   const refreshJobsBtn = document.getElementById('refreshJobsBtn');
   const jobMeta = document.getElementById('jobMeta');
@@ -122,6 +139,15 @@ document.addEventListener('DOMContentLoaded', () => {
   const scrapeBtnLabel = document.getElementById('scrapeBtnLabel');
   const countTag = document.getElementById('countTag');
   const scrapeNotice = document.getElementById('scrapeNotice');
+  const diceAutoCrawlRow = document.getElementById('diceAutoCrawlRow');
+  const diceAutoCrawlBtn = document.getElementById('diceAutoCrawlBtn');
+  const diceAutoCrawlLabel = document.getElementById('diceAutoCrawlLabel');
+  const diceCrawlLimitSelect = document.getElementById('diceCrawlLimitSelect');
+  const diceAutoCrawlStopBtn = document.getElementById('diceAutoCrawlStopBtn');
+  const diceCrawlProgressWrap = document.getElementById('diceCrawlProgressWrap');
+  const diceCrawlProgressBar = document.getElementById('diceCrawlProgressBar');
+  const diceCrawlProgressText = document.getElementById('diceCrawlProgressText');
+  const diceCrawlClearBtn = document.getElementById('diceCrawlClearBtn');
   const tableSection = document.getElementById('tableSection');
   const selectAllCheckbox = document.getElementById('selectAllCheckbox');
   const candidatesTableBody = document.getElementById('candidatesTableBody');
@@ -153,31 +179,95 @@ document.addEventListener('DOMContentLoaded', () => {
     const v = chrome.runtime?.getManifest?.()?.version || '4.3.0';
     versionTextEl.innerText = `v${v} Live`;
   }
-  checkActiveTab();
   fetchCurrentUser();
   loadRequisitions();
   setupAuthEvents();
   setupComposerEvents();
   setupDossierEvents();
+  setupDiceCrawlEvents();
+  setupPanelModeEvents();
+  checkActiveTab().then(() => {
+    syncDiceCrawlState();
+  });
+
+  function setupPanelModeEvents() {
+    if (openSidePanelBtn) {
+      openSidePanelBtn.addEventListener('click', async () => {
+        try {
+          const targetWin = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+          chrome.runtime.sendMessage({ action: 'OPEN_SIDE_PANEL', windowId: targetWin?.id }, (res) => {
+            if (res && res.success && urlMode === 'popup') {
+              window.close();
+            } else if (res && !res.success) {
+              scrapeNotice.innerText = res.error || 'Could not open Side Panel.';
+            }
+          });
+        } catch (err) {
+          scrapeNotice.innerText = err.message;
+        }
+      });
+    }
+    if (openPopoutWindowBtn) {
+      openPopoutWindowBtn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ action: 'OPEN_POPOUT_WINDOW', width: 500, height: 660 }, (res) => {
+          if (res && res.success && urlMode === 'popup') {
+            window.close();
+          } else if (res && !res.success) {
+            scrapeNotice.innerText = res.error || 'Could not open resizable window.';
+          }
+        });
+      });
+    }
+    // Keep active tab detection synced when switching tabs in Side Panel / Pop-Out Window
+    if ((urlMode === 'sidepanel' || urlMode === 'window') && chrome.tabs) {
+      chrome.tabs.onActivated?.addListener(() => {
+        checkActiveTab();
+      });
+      chrome.tabs.onUpdated?.addListener((_id, changeInfo) => {
+        if (changeInfo.url || changeInfo.status === 'complete') {
+          checkActiveTab();
+        }
+      });
+    }
+  }
+
+  async function resolveActiveBrowserTab() {
+    try {
+      if (urlMode === 'window' && chrome.windows && typeof chrome.windows.getLastFocused === 'function') {
+        const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'], populate: true });
+        const found = win?.tabs?.find(t => t.active);
+        if (found) return found;
+      }
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: urlMode !== 'window' });
+      if (tabs && tabs[0]) return tabs[0];
+      const allActive = await chrome.tabs.query({ active: true });
+      return (allActive || []).find(t => t.url && !t.url.startsWith('chrome-extension://')) || allActive?.[0] || null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   // 1. Detect Active Tab
   async function checkActiveTab() {
     try {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tabs && tabs[0]) {
-        activeTab = tabs[0];
+      const tab = await resolveActiveBrowserTab();
+      if (tab) {
+        activeTab = tab;
         const url = activeTab.url || '';
         if (url.includes('monster.com')) {
           detectedPortal = 'Monster+';
           portalName.innerText = 'Monster+ Active';
           portalBadge.style.borderColor = '#7C3AED';
+          if (diceAutoCrawlRow) diceAutoCrawlRow.style.display = 'none';
         } else if (url.includes('dice.com')) {
           detectedPortal = 'Dice';
           portalName.innerText = 'Dice Active';
           portalBadge.style.borderColor = '#EA580C';
+          if (diceAutoCrawlRow) diceAutoCrawlRow.style.display = 'block';
         } else {
           detectedPortal = 'Web';
           portalName.innerText = 'Ready';
+          if (diceAutoCrawlRow) diceAutoCrawlRow.style.display = 'none';
         }
       }
     } catch (err) {
@@ -284,14 +374,33 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!selectedJob) return;
 
     if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.generateBooleanQueries === 'function') {
-      const bq = window.SmartHireMatchingEngine.generateBooleanQueries(selectedJob);
+      const bq = window.SmartHireMatchingEngine.generateBooleanQueries(selectedJob) || {};
+      const primary = bq.primaryTemplate || bq.primary || bq.monster || bq.dice || '';
+      const variantsArr = Array.isArray(bq.variants) ? bq.variants : [];
+      const variant1 = variantsArr[0]?.query || primary;
+      const variant2 = variantsArr[1]?.query || bq.variants?.biAndDw || bq.variants?.dataPlatforms || primary;
+      const variant3 = variantsArr[2]?.query || bq.variants?.jiraScrum || bq.variants?.safeScaledAgile || primary;
+
       selectedJob._variants = {
-        1: bq.primary,
-        2: bq.variants?.biAndDw || bq.variants?.dataPlatforms || bq.primary,
-        3: bq.variants?.jiraScrum || bq.variants?.safeScaledAgile || bq.primary
+        1: variant1 || '',
+        2: variant2 || variant1 || '',
+        3: variant3 || variant1 || ''
       };
-      booleanQueryInput.value = selectedJob._variants[activeVariant] || bq.primary;
-      return;
+
+      if (variantsArr.length > 0) {
+        variantPills.forEach(p => {
+          const idx = parseInt(p.getAttribute('data-variant'), 10) - 1;
+          if (variantsArr[idx]?.name) {
+            p.title = variantsArr[idx].description || variantsArr[idx].name;
+          }
+        });
+      }
+
+      const activeQuery = selectedJob._variants[activeVariant] || variant1;
+      if (activeQuery) {
+        booleanQueryInput.value = activeQuery;
+        return;
+      }
     }
 
     const title = (selectedJob.title || selectedJob.positionTitle || 'Software Engineer')
@@ -346,7 +455,7 @@ document.addEventListener('DOMContentLoaded', () => {
       pill.classList.add('active');
       activeVariant = parseInt(pill.getAttribute('data-variant'), 10) || 1;
       if (selectedJob && selectedJob._variants) {
-        booleanQueryInput.value = selectedJob._variants[activeVariant];
+        booleanQueryInput.value = selectedJob._variants[activeVariant] || selectedJob._variants[1] || '';
       }
     });
   });
@@ -450,10 +559,8 @@ document.addEventListener('DOMContentLoaded', () => {
     scrapeBtnLabel.innerText = 'Extracting Candidates...';
     scrapeNotice.innerText = 'Looping through cards & extracting verified emails and phones...';
 
-    if (!activeTab || !activeTab.id) {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (tabs && tabs[0]) activeTab = tabs[0];
-    }
+    const tab = await resolveActiveBrowserTab();
+    if (tab) activeTab = tab;
 
     if (!activeTab) {
       scrapeNotice.innerText = 'No active browser tab found.';
@@ -524,6 +631,150 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {
       console.warn('Auto fill injection err:', e);
     }
+  }
+
+  // 5b. Dice Multi-Profile Auto-Extractor (opens each profile in background tab; AI Match stays manual)
+  function setupDiceCrawlEvents() {
+    if (diceAutoCrawlBtn) {
+      diceAutoCrawlBtn.addEventListener('click', startPopupDiceCrawl);
+    }
+    if (diceAutoCrawlStopBtn) {
+      diceAutoCrawlStopBtn.addEventListener('click', () => {
+        diceAutoCrawlStopBtn.disabled = true;
+        chrome.runtime.sendMessage({ action: 'STOP_DICE_CRAWL' }, (res) => {
+          diceAutoCrawlStopBtn.disabled = false;
+          if (res && res.state) applyDiceCrawlStateToUI(res.state, true);
+        });
+      });
+    }
+    if (diceCrawlClearBtn) {
+      diceCrawlClearBtn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ action: 'CLEAR_DICE_CRAWL_STATE' }, (res) => {
+          if (res && res.state) applyDiceCrawlStateToUI(res.state, false);
+          scrapedCandidates = [];
+          selectedCandidateIds.clear();
+          countTag.innerText = '0 Candidates';
+          tableSection.style.display = 'none';
+          scrapeNotice.innerText = 'Cleared saved Dice extraction results.';
+        });
+      });
+    }
+    if (chrome?.storage?.onChanged) {
+      chrome.storage.onChanged.addListener((changes, areaName) => {
+        if (areaName === 'local' && changes.dice_crawl_state && changes.dice_crawl_state.newValue) {
+          applyDiceCrawlStateToUI(changes.dice_crawl_state.newValue, true);
+        }
+      });
+    }
+  }
+
+  function syncDiceCrawlState() {
+    chrome.runtime.sendMessage({ action: 'GET_DICE_CRAWL_STATE' }, (res) => {
+      if (chrome.runtime.lastError || !res || !res.success || !res.state) return;
+      const st = res.state;
+      if (st.status !== 'idle' || (Array.isArray(st.results) && st.results.length > 0)) {
+        applyDiceCrawlStateToUI(st, true);
+      }
+    });
+  }
+
+  function applyDiceCrawlStateToUI(state, updateTable) {
+    if (!state) return;
+    const isRunning = state.status === 'running';
+    const results = Array.isArray(state.results) ? state.results : [];
+    const total = Number(state.total) || results.length || 0;
+    const done = isRunning ? (Number(state.currentIndex) || results.length) : results.length;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+
+    if (state.status !== 'idle' || results.length > 0) {
+      if (diceAutoCrawlRow && detectedPortal === 'Dice') diceAutoCrawlRow.style.display = 'block';
+      if (diceCrawlProgressWrap) diceCrawlProgressWrap.style.display = 'block';
+      if (diceCrawlProgressBar) diceCrawlProgressBar.style.width = `${pct}%`;
+      if (diceCrawlProgressText) {
+        diceCrawlProgressText.innerText = isRunning
+          ? `Visiting ${done} / ${total} (${results.length} saved)`
+          : `${results.length} extracted${state.failedCount > 0 ? ` (${state.failedCount} fallback)` : ''} · ${state.status}`;
+      }
+    } else if (diceCrawlProgressWrap) {
+      diceCrawlProgressWrap.style.display = 'none';
+    }
+
+    if (diceAutoCrawlBtn) diceAutoCrawlBtn.disabled = isRunning;
+    if (diceCrawlLimitSelect) diceCrawlLimitSelect.disabled = isRunning;
+    if (diceAutoCrawlLabel) {
+      diceAutoCrawlLabel.innerText = isRunning ? 'Extracting Profiles...' : 'Auto-Extract All Profiles';
+    }
+    if (diceAutoCrawlStopBtn) diceAutoCrawlStopBtn.style.display = isRunning ? 'inline-flex' : 'none';
+    if (diceCrawlClearBtn) diceCrawlClearBtn.style.display = (!isRunning && results.length > 0) ? 'inline-block' : 'none';
+
+    if (state.message && (isRunning || (updateTable && detectedPortal === 'Dice'))) {
+      scrapeNotice.innerText = state.message;
+    }
+
+    if (updateTable && results.length > 0 && (isRunning || detectedPortal === 'Dice')) {
+      // Preserve any AI Match results already computed in this popup session
+      const existingById = new Map(scrapedCandidates.map(c => [c.id, c]));
+      const mergedResults = results.map(c => {
+        const prev = existingById.get(c.id);
+        return (prev && prev.aiMatch) ? Object.assign({}, c, {
+          aiMatch: prev.aiMatch,
+          matchScore: prev.matchScore,
+          verdict: prev.verdict,
+          fitCategory: prev.fitCategory,
+          recommendation: prev.recommendation,
+          eligibilityStatus: prev.eligibilityStatus,
+          aiReasoning: prev.aiReasoning
+        }) : c;
+      });
+      scrapedCandidates = mergedResults;
+      if (selectedCandidateIds.size === 0 || isRunning) {
+        selectedCandidateIds = new Set(mergedResults.map(c => c.id));
+      } else {
+        mergedResults.forEach(c => {
+          if (!existingById.has(c.id)) selectedCandidateIds.add(c.id);
+        });
+      }
+      countTag.innerText = `${mergedResults.length} Candidates`;
+      renderTable();
+      tableSection.style.display = 'block';
+    }
+  }
+
+  async function startPopupDiceCrawl() {
+    const tab = await resolveActiveBrowserTab();
+    if (tab) activeTab = tab;
+    if (!activeTab || !activeTab.url || !activeTab.url.includes('dice.com')) {
+      scrapeNotice.innerText = 'Open a Dice TalentSearch results tab to auto-extract profiles.';
+      return;
+    }
+    if (activeTab.url.includes('/profile/') || activeTab.url.includes('/candidates/')) {
+      scrapeNotice.innerText = 'Switch to the Dice TalentSearch results list tab to auto-extract all profiles, or click "1-Click Scrape Current Page" for this single profile.';
+      return;
+    }
+
+    if (diceAutoCrawlBtn) diceAutoCrawlBtn.disabled = true;
+    scrapeNotice.innerText = 'Collecting candidate profile links from Dice search results...';
+
+    const maxProfiles = parseInt(diceCrawlLimitSelect?.value || '0', 10) || 0;
+
+    chrome.runtime.sendMessage({
+      action: 'START_DICE_CRAWL',
+      payload: {
+        sourceTabId: activeTab.id,
+        sourceTabUrl: activeTab.url,
+        maxProfiles,
+        delayMs: 1500
+      }
+    }, (res) => {
+      if (chrome.runtime.lastError || !res || !res.success) {
+        if (diceAutoCrawlBtn) diceAutoCrawlBtn.disabled = false;
+        scrapeNotice.innerText = res?.error || chrome.runtime.lastError?.message || 'Could not start Dice profile extraction.';
+        return;
+      }
+      if (res.state) {
+        applyDiceCrawlStateToUI(res.state, false);
+      }
+    });
   }
 
   // Handle Scraped Candidate Results
@@ -1027,60 +1278,112 @@ document.addEventListener('DOMContentLoaded', () => {
     return str || 'Technical Specialist';
   }
 
-  function generateOutreachDraft(candidate, job) {
-    const rawName = (candidate.name || 'Candidate').replace(/\(.*\)/g, '').trim();
-    const cleanTitle = cleanJobTitle(job ? job.title : 'Technical Specialist');
+  async function ensureRecruiterEmailConfig() {
+    if (cachedEmailConfig) return cachedEmailConfig;
+    if (!currentUser || !currentUser.email) return null;
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ action: 'FETCH_RECRUITER_EMAIL_CONFIG', email: currentUser.email }, (res) => {
+          if (!chrome.runtime.lastError && res && res.success && res.config) {
+            cachedEmailConfig = res.config;
+            resolve(cachedEmailConfig);
+          } else {
+            resolve(null);
+          }
+        });
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
 
-    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.formatJobDescriptionForOutreach === 'function') {
-      const formatted = window.SmartHireMatchingEngine.formatJobDescriptionForOutreach(job, rawName, currentUser || {});
+  function escapeSimpleHtml(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function getEffectiveHtmlFromDraft(editedBody, originalBody, originalHtml) {
+    if (editedBody === originalBody && originalHtml) {
+      return originalHtml;
+    }
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.convertOutreachTextToHtml === 'function') {
+      return window.SmartHireMatchingEngine.convertOutreachTextToHtml(editedBody);
+    }
+    return `<div style="font-family:'Segoe UI',Arial,sans-serif;font-size:13.5px;line-height:1.65;color:#1E293B;">${escapeSimpleHtml(editedBody).replace(/\n/g, '<br>')}</div>`;
+  }
+
+  function generateOutreachDraft(candidate, job, emailCfg = null) {
+    const rawName = (candidate.name || 'Candidate').replace(/\(.*\)/g, '').trim();
+    const rec = {
+      name: currentUser?.name || 'Technical Recruiter',
+      email: currentUser?.email || 'recruiting@coolsofttech.com',
+      displayName: emailCfg?.displayName || currentUser?.name || 'Technical Recruiter',
+      fromEmail: emailCfg?.fromEmail || currentUser?.email || 'recruiting@coolsofttech.com',
+      signature: emailCfg?.signature || ''
+    };
+
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.buildUniversalOutreachEmail === 'function') {
+      const formatted = window.SmartHireMatchingEngine.buildUniversalOutreachEmail(job, rawName, rec);
       return {
         to: candidate.email || '',
         candidateName: rawName,
         subject: formatted.subject,
         body: formatted.body,
+        html: formatted.html,
+        cleanTitle: formatted.cleanTitle
+      };
+    }
+
+    const cleanTitle = cleanJobTitle(job ? job.title : 'Technical Specialist');
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.formatJobDescriptionForOutreach === 'function') {
+      const formatted = window.SmartHireMatchingEngine.formatJobDescriptionForOutreach(job, rawName, rec);
+      return {
+        to: candidate.email || '',
+        candidateName: rawName,
+        subject: formatted.subject,
+        body: formatted.body,
+        html: `<div style="font-family:'Segoe UI',Arial,sans-serif;font-size:13.5px;line-height:1.65;color:#1E293B;">${escapeSimpleHtml(formatted.body).replace(/\n/g, '<br>')}</div>`,
         cleanTitle: formatted.cleanTitle
       };
     }
 
     const firstName = rawName.split(' ')[0] || 'there';
-    const location = job?.location || 'United States (Remote / Onsite as required)';
+    const location = job?.location || 'United States';
     const cleanDesc = sanitizeJobDescription(job?.description || job?.fullDescription || job?.rawDescription || '');
-    const subject = `Direct Client: ${cleanTitle} — COOLSOFT LLC`;
-
-    const recruiterDisplayName = currentUser ? currentUser.name : 'Technical Recruiter';
-    const recruiterWorkEmail = currentUser ? currentUser.email : 'recruiting@coolsofttech.com';
-
-    const body = `Hi ${firstName},
-
-I hope this email finds you well.
-
-COOLSOFT LLC has an immediate opening for a ${cleanTitle} role that aligns closely with your expertise. Below is the position summary for your review:
-
-==================================================
-POSITION OVERVIEW
-==================================================
-• Role: ${cleanTitle}
-• Location: ${location}
-• Work Authorization: US Citizen / Green Card / Authorized to Work in US
-
-${cleanDesc}
-
-If you are open to exploring this opportunity, please reply to this email with your updated resume, or let me know a convenient time for a brief introductory call.
-
-Best regards,
-
-${recruiterDisplayName}
-Technical Recruiter | COOLSOFT LLC
-Email: ${recruiterWorkEmail}
-Website: http://www.coolsofttech.com`;
-
+    const subject = `Immediate Opportunity: ${cleanTitle} (${location})`;
+    const body = `Hi ${rawName},\n\nI hope this email finds you well.\n\nWe have an immediate opening for a ${cleanTitle} role in ${location}.\n\n${cleanDesc}\n\nBest regards,\n${rec.displayName}\n${rec.fromEmail}`;
     return {
       to: candidate.email || '',
       candidateName: rawName,
       subject,
       body,
+      html: `<div style="font-family:'Segoe UI',Arial,sans-serif;font-size:13.5px;line-height:1.65;color:#1E293B;">${escapeSimpleHtml(body).replace(/\n/g, '<br>')}</div>`,
       cleanTitle
     };
+  }
+
+  function setComposerTab(mode, isBulk) {
+    const prevBtn = isBulk ? popupBulkTabPreview : popupCompTabPreview;
+    const editBtn = isBulk ? popupBulkTabEdit : popupCompTabEdit;
+    const prevEl = isBulk ? popupBulkPreview : popupCompPreview;
+    const textEl = isBulk ? popupBulkBody : popupCompBody;
+    const showPreview = mode === 'preview';
+    if (prevBtn && editBtn) {
+      prevBtn.style.background = showPreview ? '#2563EB' : '#FFFFFF';
+      prevBtn.style.color = showPreview ? '#FFFFFF' : '#475569';
+      editBtn.style.background = showPreview ? '#FFFFFF' : '#2563EB';
+      editBtn.style.color = showPreview ? '#475569' : '#FFFFFF';
+    }
+    if (showPreview && prevEl && textEl) {
+      const html = isBulk
+        ? getEffectiveHtmlFromDraft(textEl.value, activeBulkDraftBodyRaw, activeBulkDraftHtml)
+        : getEffectiveHtmlFromDraft(textEl.value, activePopupDraftBodyRaw, activePopupDraftHtml);
+      prevEl.innerHTML = html;
+      prevEl.style.display = 'block';
+      textEl.style.display = 'none';
+    } else if (prevEl && textEl) {
+      prevEl.style.display = 'none';
+      textEl.style.display = 'block';
+    }
   }
 
   // Outreach Composer Modal Events
@@ -1088,14 +1391,18 @@ Website: http://www.coolsofttech.com`;
     if (popupComposerClose) popupComposerClose.addEventListener('click', closePopupComposer);
     if (popupCompCancel) popupCompCancel.addEventListener('click', closePopupComposer);
     if (popupCompSend) popupCompSend.addEventListener('click', sendPopupOutreach);
+    if (popupCompTabPreview) popupCompTabPreview.addEventListener('click', () => setComposerTab('preview', false));
+    if (popupCompTabEdit) popupCompTabEdit.addEventListener('click', () => setComposerTab('edit', false));
 
     if (popupBulkOutreachBtn) popupBulkOutreachBtn.addEventListener('click', openPopupBulkComposer);
     if (popupBulkClose) popupBulkClose.addEventListener('click', closePopupBulkComposer);
     if (popupBulkCancel) popupBulkCancel.addEventListener('click', closePopupBulkComposer);
     if (popupBulkSend) popupBulkSend.addEventListener('click', sendPopupBulkOutreach);
+    if (popupBulkTabPreview) popupBulkTabPreview.addEventListener('click', () => setComposerTab('preview', true));
+    if (popupBulkTabEdit) popupBulkTabEdit.addEventListener('click', () => setComposerTab('edit', true));
   }
 
-  function openPopupComposer(candidate, job) {
+  async function openPopupComposer(candidate, job) {
     if (!isUserAuthenticated || !currentUser) {
       alert('Authentication required: Please sign in with your SmartHire ATS recruiter credentials.');
       if (popupLoginCard) popupLoginCard.style.display = 'block';
@@ -1105,7 +1412,11 @@ Website: http://www.coolsofttech.com`;
     if (!candidate) return;
     activePopupCand = candidate;
     const targetJob = job || selectedJob;
-    const draft = generateOutreachDraft(candidate, targetJob);
+    const emailCfg = await ensureRecruiterEmailConfig();
+    const draft = generateOutreachDraft(candidate, targetJob, emailCfg);
+
+    activePopupDraftBodyRaw = draft.body || '';
+    activePopupDraftHtml = draft.html || '';
 
     if (popupCompSender) popupCompSender.innerText = `${currentUser.name} <${currentUser.email}>`;
     if (popupCompName) popupCompName.value = draft.candidateName;
@@ -1113,6 +1424,7 @@ Website: http://www.coolsofttech.com`;
     if (popupCompTitle) popupCompTitle.value = draft.cleanTitle;
     if (popupCompSubject) popupCompSubject.value = draft.subject;
     if (popupCompBody) popupCompBody.value = draft.body;
+    setComposerTab('preview', false);
     if (popupCompStatus) popupCompStatus.innerHTML = '';
     if (popupCompSend) {
       popupCompSend.disabled = false;
@@ -1136,6 +1448,7 @@ Website: http://www.coolsofttech.com`;
     const to = popupCompEmail?.value.trim();
     const subject = popupCompSubject?.value.trim();
     const body = popupCompBody?.value.trim();
+    const html = getEffectiveHtmlFromDraft(popupCompBody?.value || '', activePopupDraftBodyRaw, activePopupDraftHtml);
 
     if (!to || !to.includes('@')) {
       if (popupCompStatus) popupCompStatus.innerHTML = '<span style="color:#DC2626;">Valid candidate email required</span>';
@@ -1163,7 +1476,7 @@ Website: http://www.coolsofttech.com`;
         to,
         subject,
         body,
-        html: body.replace(/\n/g, '<br>')
+        html
       }
     }, (res) => {
       if (chrome.runtime.lastError) {
@@ -1203,7 +1516,7 @@ Website: http://www.coolsofttech.com`;
     });
   }
 
-  function openPopupBulkComposer() {
+  async function openPopupBulkComposer() {
     if (!isUserAuthenticated || !currentUser) {
       alert('Authentication required: Please sign in with your SmartHire ATS credentials to send bulk emails.');
       if (popupLoginCard) popupLoginCard.style.display = 'block';
@@ -1238,38 +1551,15 @@ Website: http://www.coolsofttech.com`;
       `).join('');
     }
 
-    const cleanTitle = cleanJobTitle(selectedJob ? selectedJob.title : 'Technical Specialist');
-    let outreachData = null;
-    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.formatJobDescriptionForOutreach === 'function') {
-      outreachData = window.SmartHireMatchingEngine.formatJobDescriptionForOutreach(selectedJob, '{{firstName}}', currentUser || {});
-    }
+    const emailCfg = await ensureRecruiterEmailConfig();
+    const draft = generateOutreachDraft({ name: '{{firstName}}', email: '' }, selectedJob, emailCfg);
+    activeBulkDraftBodyRaw = draft.body || '';
+    activeBulkDraftHtml = draft.html || '';
 
-    if (popupBulkTitle) popupBulkTitle.value = cleanTitle;
-    if (popupBulkSubject) popupBulkSubject.value = outreachData?.subject || `Direct Client: ${cleanTitle} — COOLSOFT LLC`;
-
-    if (popupBulkBody) {
-      popupBulkBody.value = outreachData?.body || `Hi {{firstName}},
-
-I hope this email finds you well.
-
-COOLSOFT LLC has an immediate opening for a ${cleanTitle} role that aligns closely with your expertise. Below is the position summary for your review:
-
-==================================================
-POSITION OVERVIEW
-==================================================
-• Role: ${cleanTitle}
-• Location: ${selectedJob?.location || 'United States'}
-• Work Authorization: US Citizen / Green Card / Authorized to Work in US
-
-If you are open to exploring this opportunity, please reply to this email with your updated resume, or let me know a convenient time for a brief introductory call.
-
-Best regards,
-
-${currentUser.name}
-Technical Recruiter | COOLSOFT LLC
-Email: ${currentUser.email}
-Website: http://www.coolsofttech.com`;
-    }
+    if (popupBulkTitle) popupBulkTitle.value = draft.cleanTitle || cleanJobTitle(selectedJob ? selectedJob.title : 'Technical Specialist');
+    if (popupBulkSubject) popupBulkSubject.value = draft.subject;
+    if (popupBulkBody) popupBulkBody.value = draft.body;
+    setComposerTab('preview', true);
 
     if (popupBulkProgressContainer) popupBulkProgressContainer.style.display = 'none';
     if (popupBulkLiveLog) popupBulkLiveLog.innerHTML = '';
@@ -1336,10 +1626,13 @@ Website: http://www.coolsofttech.com`;
     let duplicateCount = 0;
     let failCount = 0;
 
+    const baseBulkHtml = getEffectiveHtmlFromDraft(popupBulkBody?.value || '', activeBulkDraftBodyRaw, activeBulkDraftHtml);
+
     for (let i = 0; i < validCandidates.length; i++) {
       const cand = validCandidates[i];
       const firstName = (cand.name || 'there').split(' ')[0] || 'there';
       const personalizedBody = bodyTemplate.replace(/\{\{firstName\}\}/g, firstName);
+      const personalizedHtml = baseBulkHtml.replace(/\{\{firstName\}\}/g, escapeSimpleHtml(firstName));
 
       popupBulkSend.innerText = `Sending ${i + 1} of ${validCandidates.length}...`;
       const pct = Math.round(((i + 1) / validCandidates.length) * 100);
@@ -1355,7 +1648,7 @@ Website: http://www.coolsofttech.com`;
               to: cand.email,
               subject: subjectTemplate,
               body: personalizedBody,
-              html: personalizedBody.replace(/\n/g, '<br>')
+              html: personalizedHtml
             }
           }, resolve);
         });
@@ -1374,7 +1667,7 @@ Website: http://www.coolsofttech.com`;
                     to: cand.email,
                     subject: subjectTemplate,
                     body: personalizedBody,
-                    html: personalizedBody.replace(/\n/g, '<br>')
+                    html: personalizedHtml
                   }
                 }, resolve);
               });
@@ -1393,7 +1686,6 @@ Website: http://www.coolsofttech.com`;
               const row = document.createElement('div');
               row.style.color = '#F59E0B';
               row.innerText = `⚠ [${i+1}/${validCandidates.length}] Skipped duplicate email for ${cand.name} (${cand.email}) within 60s`;
-              liveLog = popupBulkLiveLog;
               popupBulkLiveLog.appendChild(row);
               popupBulkLiveLog.scrollTop = popupBulkLiveLog.scrollHeight;
             }
@@ -1631,7 +1923,7 @@ Website: http://www.coolsofttech.com`;
               </span>
             </td>
             <td style="padding:4px 6px; border:1px solid #CBD5E1; color:#334155; line-height:1.35;">
-              ${r.resumeEvidence ? `<span>"${r.resumeEvidence}"</span>` : '<span style="color:#94A3B8; font-style:italic;">Not demonstrated</span>'}
+              ${r.resumeEvidence ? `<span>${String(r.resumeEvidence).replace(/^["“]+|["”]+$/g, '')}</span>` : '<span style="color:#94A3B8; font-style:italic;">Not demonstrated</span>'}
             </td>
           </tr>
         `;
@@ -1665,32 +1957,32 @@ Role: ${cand.title || 'Specialist'}
 Location: ${cand.location || 'United States'}
 Work Authorization: ${cand.visaStatus || 'US Authorized'}
 Target Requisition: ${targetJob ? targetJob.title : 'Open Position'}
-Match Score: ${score}% (${match.fitCategory || match.verdict})
-Recommendation: ${match.recommendation || 'Interview'}
-Confidence: ${match.confidence || 'High'}
-Coverage: ${match.evidenceCoverage || 'High'}
-Eligibility: ${match.eligibilityStatus || 'Eligible — Evidence Available'}
+Match Score: ${score}% (${activeMatch.fitCategory || activeMatch.verdict})
+Recommendation: ${activeMatch.recommendation || 'Interview'}
+Confidence: ${activeMatch.confidence || 'High'}
+Coverage: ${activeMatch.evidenceCoverage || 'High'}
+Eligibility: ${activeMatch.eligibilityStatus || 'Eligible — Evidence Available'}
 
 ---
 
 ## Executive Recruiter Rationale
-${match.recommendationExplanation || match.reasoning || cand.aiReasoning || 'Evaluated against job requirements.'}
+${activeMatch.recommendationExplanation || activeMatch.reasoning || cand.aiReasoning || 'Evaluated against job requirements.'}
 
 Eligibility Notes:
-${match.eligibilityNotes || 'Aligned with position requirements.'}
+${activeMatch.eligibilityNotes || 'Aligned with position requirements.'}
 
 ---
 
 ## Key Candidate Strengths
-${(match.strengths || []).map(s => `• ${s}`).join('\n')}
+${(activeMatch.strengths || []).map(s => `• ${s}`).join('\n')}
 
 ## Missing Gaps & Verification Items
-${(match.gaps || []).map(g => `• ${g}`).join('\n')}
+${(activeMatch.gaps || []).map(g => `• ${g}`).join('\n')}
 
 ---
 
 ## Recommended Screening Questions
-${(match.interviewQuestions || []).map((q, i) => `Q${i + 1}: ${q}`).join('\n\n')}
+${(activeMatch.interviewQuestions || []).map((q, i) => `Q${i + 1}: ${q}`).join('\n\n')}
 `;
         navigator.clipboard.writeText(report).then(() => {
           const t = document.getElementById('popupDossierCopyText');
@@ -1789,12 +2081,18 @@ ${(match.interviewQuestions || []).map((q, i) => `Q${i + 1}: ${q}`).join('\n\n')
           }
         });
 
-        // Sort candidates using authoritative matching engine ranking
-        if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.rankCandidates === 'function') {
-          scrapedCandidates = window.SmartHireMatchingEngine.rankCandidates(scrapedCandidates);
-        } else {
-          scrapedCandidates.sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
-        }
+        // Sort candidates in place so full candidate fields and server AI match results are preserved
+        scrapedCandidates.sort((a, b) => {
+          const aInelig = a.aiMatch?.isHardFailure ? 1 : 0;
+          const bInelig = b.aiMatch?.isHardFailure ? 1 : 0;
+          if (aInelig !== bInelig) return aInelig - bInelig;
+          return (b.matchScore || b.aiMatch?.score || 0) - (a.matchScore || a.aiMatch?.score || 0);
+        });
+        scrapedCandidates.forEach((c, idx) => {
+          if (c.aiMatch && typeof c.aiMatch === 'object') {
+            c.aiMatch.rank = idx + 1;
+          }
+        });
 
         renderTable();
         if (popupAiMatchBtn) popupAiMatchBtn.innerText = `✓ Ranked by AI (${scrapedCandidates.length})`;

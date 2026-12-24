@@ -101,17 +101,78 @@
     return str || 'Technical Specialist';
   }
 
-  function generateOutreachDraft(candidate, job) {
-    const rawName = (candidate.name || 'Candidate').replace(/\(.*\)/g, '').trim();
-    const cleanTitle = cleanJobTitle(job ? job.title : 'Technical Specialist');
+  let cachedDockEmailConfig = null;
+  let activeDockDraftBodyRaw = '';
+  let activeDockDraftHtml = '';
+  let activeDockBulkBodyRaw = '';
+  let activeDockBulkHtml = '';
 
-    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.formatJobDescriptionForOutreach === 'function') {
-      const formatted = window.SmartHireMatchingEngine.formatJobDescriptionForOutreach(job, rawName, currentUser || {});
+  async function ensureDockEmailConfig() {
+    if (cachedDockEmailConfig) return cachedDockEmailConfig;
+    if (!currentUser || !currentUser.email) return null;
+    return new Promise((resolve) => {
+      try {
+        if (typeof chrome !== 'undefined' && chrome?.runtime?.id) {
+          chrome.runtime.sendMessage({ action: 'FETCH_RECRUITER_EMAIL_CONFIG', email: currentUser.email }, (res) => {
+            if (!chrome.runtime.lastError && res?.success && res.config) {
+              cachedDockEmailConfig = res.config;
+              resolve(cachedDockEmailConfig);
+            } else {
+              resolve(null);
+            }
+          });
+        } else {
+          resolve(null);
+        }
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  function escapeDockSimpleHtml(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function getDockEffectiveHtml(editedBody, originalBody, originalHtml) {
+    if (editedBody === originalBody && originalHtml) return originalHtml;
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.convertOutreachTextToHtml === 'function') {
+      return window.SmartHireMatchingEngine.convertOutreachTextToHtml(editedBody);
+    }
+    return `<div style="font-family:'Segoe UI',Arial,sans-serif;font-size:13.5px;line-height:1.65;color:#1E293B;">${escapeDockSimpleHtml(editedBody).replace(/\n/g, '<br>')}</div>`;
+  }
+
+  function generateOutreachDraft(candidate, job, emailCfg = null) {
+    const rawName = (candidate.name || 'Candidate').replace(/\(.*\)/g, '').trim();
+    const rec = {
+      name: currentUser?.name || 'Technical Recruiter',
+      email: currentUser?.email || 'recruiting@coolsofttech.com',
+      displayName: emailCfg?.displayName || currentUser?.name || 'Technical Recruiter',
+      fromEmail: emailCfg?.fromEmail || currentUser?.email || 'recruiting@coolsofttech.com',
+      signature: emailCfg?.signature || ''
+    };
+
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.buildUniversalOutreachEmail === 'function') {
+      const formatted = window.SmartHireMatchingEngine.buildUniversalOutreachEmail(job, rawName, rec);
       return {
         to: candidate.email || '',
         candidateName: rawName,
         subject: formatted.subject,
         body: formatted.body,
+        html: formatted.html,
+        cleanTitle: formatted.cleanTitle
+      };
+    }
+
+    const cleanTitle = cleanJobTitle(job ? job.title : 'Technical Specialist');
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.formatJobDescriptionForOutreach === 'function') {
+      const formatted = window.SmartHireMatchingEngine.formatJobDescriptionForOutreach(job, rawName, rec);
+      return {
+        to: candidate.email || '',
+        candidateName: rawName,
+        subject: formatted.subject,
+        body: formatted.body,
+        html: `<div style="font-family:'Segoe UI',Arial,sans-serif;font-size:13.5px;line-height:1.65;color:#1E293B;">${escapeDockSimpleHtml(formatted.body).replace(/\n/g, '<br>')}</div>`,
         cleanTitle: formatted.cleanTitle
       };
     }
@@ -161,7 +222,7 @@ Website: http://www.coolsofttech.com`;
     // 1. Discreet 38px Shield Logo Trigger (No long text strip!)
     const trigger = document.createElement('div');
     trigger.id = 'smarthire-copilot-trigger';
-    trigger.title = 'SmartHire ATS Sourcing Copilot v4.4 (Click to Open)';
+    trigger.title = 'SmartHire ATS Sourcing Copilot v4.9 (Click to Open)';
     trigger.innerHTML = `
       <svg width="22" height="22" viewBox="0 0 24 24" fill="#3B82F6">
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -173,16 +234,29 @@ Website: http://www.coolsofttech.com`;
     const drawer = document.createElement('div');
     drawer.id = 'smarthire-copilot-drawer';
     drawer.innerHTML = `
-      <div class="smarthire-drawer-header">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="#3B82F6">
+      <div class="smarthire-resize-handle smarthire-resize-left" data-dir="w" title="Drag to resize width"></div>
+      <div class="smarthire-resize-handle smarthire-resize-right" data-dir="e" title="Drag to resize width"></div>
+      <div class="smarthire-resize-handle smarthire-resize-top" data-dir="n" title="Drag to resize height"></div>
+      <div class="smarthire-resize-handle smarthire-resize-bottom" data-dir="s" title="Drag to resize height"></div>
+      <div class="smarthire-resize-handle smarthire-resize-bl" data-dir="sw"></div>
+      <div class="smarthire-resize-handle smarthire-resize-br" data-dir="se"></div>
+      <div class="smarthire-resize-handle smarthire-resize-tl" data-dir="nw"></div>
+      <div class="smarthire-resize-handle smarthire-resize-tr" data-dir="ne"></div>
+      <div class="smarthire-drawer-header" id="smarthire-drawer-drag-handle" title="Drag to reposition panel">
+        <div style="display:flex; align-items:center; gap:7px; min-width:0;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="#3B82F6" style="flex-shrink:0;">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             <path d="m9 11 2 2 4-4" stroke="#ffffff" stroke-width="2.5" fill="none"/>
           </svg>
-          <span style="font-weight:700; font-size:14px; letter-spacing:-0.02em;">SmartHire Copilot</span>
-          <span style="background:#1E293B; color:#93C5FD; font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; border:1px solid #334155;">v4.4 Live</span>
+          <span style="font-weight:700; font-size:13px; letter-spacing:-0.02em; white-space:nowrap;">SmartHire Copilot</span>
+          <span style="background:#1E293B; color:#93C5FD; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #334155; white-space:nowrap;">v4.9 Live</span>
         </div>
-        <button id="smarthire-drawer-close" style="background:none; border:none; color:#94A3B8; font-size:22px; cursor:pointer; line-height:1; padding:0 4px;">&times;</button>
+        <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
+          <button type="button" id="smarthire-drawer-reset" class="smarthire-dock-icon-btn" title="Snap dock back to right side">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          </button>
+          <button type="button" id="smarthire-drawer-close" style="background:none; border:none; color:#94A3B8; font-size:20px; cursor:pointer; line-height:1; padding:0 3px;" title="Close">&times;</button>
+        </div>
       </div>
 
       <!-- Recruiter Identity Bar -->
@@ -281,6 +355,31 @@ Website: http://www.coolsofttech.com`;
             <button type="button" id="smarthire-btn-scrape" class="smarthire-btn-primary">
               ⚡ 1-Click Scrape Candidates
             </button>
+
+            <div id="smarthire-dice-crawl-box" style="display:${window.location.hostname.includes('dice.com') ? 'block' : 'none'}; margin-top:8px; padding-top:8px; border-top:1px dashed #E2E8F0;">
+              <div style="display:flex; gap:6px; align-items:center;">
+                <button type="button" id="smarthire-btn-dice-crawl" style="flex:1; background:#0F172A; color:#FFFFFF; border:none; border-radius:6px; padding:7px 10px; font-size:11px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px;">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="16" rx="2"/><path d="M7 8h6M7 12h6M7 16h4"/><path d="M19 8v10a2 2 0 0 1-2 2"/></svg>
+                  <span id="smarthire-dice-crawl-label">Auto-Extract All Profiles</span>
+                </button>
+                <select id="smarthire-dice-crawl-limit" style="height:30px; font-size:10.5px; font-weight:600; color:#334155; background:#F8FAFC; border:1px solid #CBD5E1; border-radius:5px; padding:0 6px;">
+                  <option value="0" selected>All</option>
+                  <option value="5">Top 5</option>
+                  <option value="10">Top 10</option>
+                  <option value="20">Top 20</option>
+                </select>
+                <button type="button" id="smarthire-btn-dice-crawl-stop" style="display:none; background:#DC2626; color:#FFFFFF; border:none; border-radius:6px; padding:7px 10px; font-size:11px; font-weight:700; cursor:pointer;">Stop</button>
+              </div>
+              <div id="smarthire-dice-crawl-progress" style="display:none; margin-top:6px;">
+                <div style="width:100%; height:5px; background:#E2E8F0; border-radius:999px; overflow:hidden;">
+                  <div id="smarthire-dice-crawl-bar" style="width:0%; height:100%; background:#EA580C; transition:width 0.25s ease;"></div>
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:3px; font-size:10px; color:#475569;">
+                  <span id="smarthire-dice-crawl-meta">0 / 0 extracted</span>
+                  <button type="button" id="smarthire-btn-dice-crawl-clear" style="display:none; background:none; border:none; color:#64748B; text-decoration:underline; font-size:10px; font-weight:600; cursor:pointer;">Clear</button>
+                </div>
+              </div>
+            </div>
             
             <div id="smarthire-scrape-status" style="margin-top:8px; font-size:11px; color:#64748B; text-align:center; font-weight:500; min-height:18px;">
               Auto-clicks cards to extract verified phone numbers & emails from detail pane
@@ -437,13 +536,176 @@ Website: http://www.coolsofttech.com`;
     updateJobDisplay();
     updateContainerCountBadge();
 
-    // Event Listeners: Trigger & Drawer Close
+    // Event Listeners: Trigger, Drawer Close, Reset, Drag & All-Side Resize
+    const DOCK_BOUNDS_KEY = 'smarthire_dock_bounds_v1';
+    const applySavedDockBounds = () => {
+      try {
+        const raw = localStorage.getItem(DOCK_BOUNDS_KEY);
+        if (!raw) return;
+        const b = JSON.parse(raw);
+        if (!b || typeof b !== 'object') return;
+        if (b.floating) {
+          drawer.classList.add('floating-custom');
+          if (typeof b.left === 'number') {
+            drawer.style.left = `${Math.max(0, Math.min(window.innerWidth - 260, b.left))}px`;
+            drawer.style.right = 'auto';
+          }
+          if (typeof b.top === 'number') {
+            drawer.style.top = `${Math.max(0, Math.min(window.innerHeight - 160, b.top))}px`;
+          }
+          if (typeof b.width === 'number') {
+            drawer.style.width = `${Math.max(290, Math.min(Math.round(window.innerWidth * 0.92), b.width))}px`;
+          }
+          if (typeof b.height === 'number') {
+            drawer.style.height = `${Math.max(280, Math.min(window.innerHeight, b.height))}px`;
+          }
+        } else if (typeof b.width === 'number') {
+          drawer.style.width = `${Math.max(290, Math.min(Math.round(window.innerWidth * 0.92), b.width))}px`;
+        }
+      } catch (_) {}
+    };
+
+    const persistDockBounds = (isFloating) => {
+      try {
+        const rect = drawer.getBoundingClientRect();
+        localStorage.setItem(DOCK_BOUNDS_KEY, JSON.stringify({
+          floating: !!isFloating,
+          left: Math.round(rect.left),
+          top: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height)
+        }));
+      } catch (_) {}
+    };
+
+    const resetDockToRightSide = () => {
+      drawer.classList.remove('floating-custom');
+      drawer.style.left = '';
+      drawer.style.right = '';
+      drawer.style.top = '0';
+      drawer.style.width = '380px';
+      drawer.style.height = '100vh';
+      try { localStorage.removeItem(DOCK_BOUNDS_KEY); } catch (_) {}
+    };
+
+    applySavedDockBounds();
+
     trigger.addEventListener('click', () => {
       drawer.classList.add('open');
+      applySavedDockBounds();
     });
 
     document.getElementById('smarthire-drawer-close').addEventListener('click', () => {
       drawer.classList.remove('open');
+    });
+
+    document.getElementById('smarthire-drawer-reset')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      resetDockToRightSide();
+    });
+
+    // Drag header to reposition anywhere
+    const dragHandle = document.getElementById('smarthire-drawer-drag-handle');
+    if (dragHandle) {
+      dragHandle.addEventListener('mousedown', (e) => {
+        if (e.target.closest('button')) return;
+        e.preventDefault();
+        const startRect = drawer.getBoundingClientRect();
+        const startX = e.clientX;
+        const startY = e.clientY;
+        drawer.classList.add('floating-custom', 'resizing');
+        drawer.style.left = `${startRect.left}px`;
+        drawer.style.top = `${startRect.top}px`;
+        drawer.style.right = 'auto';
+        drawer.style.width = `${startRect.width}px`;
+        drawer.style.height = `${startRect.height}px`;
+
+        const onMove = (me) => {
+          const nx = Math.max(0, Math.min(window.innerWidth - 200, startRect.left + (me.clientX - startX)));
+          const ny = Math.max(0, Math.min(window.innerHeight - 60, startRect.top + (me.clientY - startY)));
+          drawer.style.left = `${nx}px`;
+          drawer.style.top = `${ny}px`;
+        };
+        const onUp = () => {
+          drawer.classList.remove('resizing');
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+          persistDockBounds(true);
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
+    }
+
+    // All-side edge & corner resize handles
+    drawer.querySelectorAll('.smarthire-resize-handle').forEach((handle) => {
+      handle.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const dir = handle.getAttribute('data-dir') || '';
+        const startRect = drawer.getBoundingClientRect();
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const wasFloating = drawer.classList.contains('floating-custom');
+        const minW = 290;
+        const minH = 280;
+        const maxW = Math.round(window.innerWidth * 0.92);
+        const maxH = window.innerHeight;
+
+        drawer.classList.add('resizing');
+        if (wasFloating || dir.includes('n') || dir.includes('s') || dir.includes('e')) {
+          drawer.classList.add('floating-custom');
+          drawer.style.left = `${startRect.left}px`;
+          drawer.style.top = `${startRect.top}px`;
+          drawer.style.right = 'auto';
+          drawer.style.width = `${startRect.width}px`;
+          drawer.style.height = `${startRect.height}px`;
+        }
+
+        const onMove = (me) => {
+          const dx = me.clientX - startX;
+          const dy = me.clientY - startY;
+          let nextW = startRect.width;
+          let nextH = startRect.height;
+          let nextL = startRect.left;
+          let nextT = startRect.top;
+
+          if (dir.includes('w')) {
+            const candidateW = Math.max(minW, Math.min(maxW, startRect.width - dx));
+            if (drawer.classList.contains('floating-custom')) {
+              nextL = Math.max(0, startRect.right - candidateW);
+            }
+            nextW = candidateW;
+          }
+          if (dir.includes('e')) {
+            nextW = Math.max(minW, Math.min(Math.min(maxW, window.innerWidth - startRect.left), startRect.width + dx));
+          }
+          if (dir.includes('n')) {
+            const candidateH = Math.max(minH, Math.min(maxH, startRect.height - dy));
+            nextT = Math.max(0, startRect.bottom - candidateH);
+            nextH = candidateH;
+          }
+          if (dir.includes('s')) {
+            nextH = Math.max(minH, Math.min(maxH - startRect.top, startRect.height + dy));
+          }
+
+          drawer.style.width = `${Math.round(nextW)}px`;
+          if (drawer.classList.contains('floating-custom')) {
+            drawer.style.left = `${Math.round(nextL)}px`;
+            drawer.style.top = `${Math.round(nextT)}px`;
+            drawer.style.height = `${Math.round(nextH)}px`;
+          }
+        };
+
+        const onUp = () => {
+          drawer.classList.remove('resizing');
+          document.removeEventListener('mousemove', onMove);
+          document.removeEventListener('mouseup', onUp);
+          persistDockBounds(drawer.classList.contains('floating-custom'));
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+      });
     });
 
     // Tab Navigation
@@ -523,6 +785,130 @@ Website: http://www.coolsofttech.com`;
       }
       runQuickScrape();
     });
+
+    // Dice Multi-Profile Auto-Extract (opens each profile page in background; AI Match stays manual)
+    if (window.location.hostname.includes('dice.com')) {
+      const diceCrawlBtn = document.getElementById('smarthire-btn-dice-crawl');
+      const diceStopBtn = document.getElementById('smarthire-btn-dice-crawl-stop');
+      const diceClearBtn = document.getElementById('smarthire-btn-dice-crawl-clear');
+
+      const applyDockDiceCrawlState = (state) => {
+        if (!state) return;
+        const isRunning = state.status === 'running';
+        const results = Array.isArray(state.results) ? state.results : [];
+        const total = Number(state.total) || results.length || 0;
+        const done = isRunning ? (Number(state.currentIndex) || results.length) : results.length;
+        const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+
+        const prog = document.getElementById('smarthire-dice-crawl-progress');
+        const bar = document.getElementById('smarthire-dice-crawl-bar');
+        const meta = document.getElementById('smarthire-dice-crawl-meta');
+        const lbl = document.getElementById('smarthire-dice-crawl-label');
+        const lim = document.getElementById('smarthire-dice-crawl-limit');
+        const status = document.getElementById('smarthire-scrape-status');
+
+        if (prog) prog.style.display = (state.status !== 'idle' || results.length > 0) ? 'block' : 'none';
+        if (bar) bar.style.width = `${pct}%`;
+        if (meta) {
+          meta.innerText = isRunning
+            ? `Visiting ${done} / ${total} (${results.length} saved)`
+            : `${results.length} extracted${state.failedCount > 0 ? ` (${state.failedCount} fallback)` : ''} · ${state.status}`;
+        }
+        if (lbl) lbl.innerText = isRunning ? 'Extracting Profiles...' : 'Auto-Extract All Profiles';
+        if (diceCrawlBtn) diceCrawlBtn.disabled = isRunning;
+        if (lim) lim.disabled = isRunning;
+        if (diceStopBtn) diceStopBtn.style.display = isRunning ? 'inline-block' : 'none';
+        if (diceClearBtn) diceClearBtn.style.display = (!isRunning && results.length > 0) ? 'inline-block' : 'none';
+        if (status && state.message) status.innerText = state.message;
+
+        if (results.length > 0) {
+          const prevById = new Map(scrapedCandidates.map(c => [c.id, c]));
+          scrapedCandidates = results.map(c => {
+            const prev = prevById.get(c.id);
+            return (prev && prev.aiMatch) ? Object.assign({}, c, {
+              aiMatch: prev.aiMatch,
+              matchScore: prev.matchScore,
+              verdict: prev.verdict,
+              fitCategory: prev.fitCategory,
+              recommendation: prev.recommendation,
+              eligibilityStatus: prev.eligibilityStatus,
+              aiReasoning: prev.aiReasoning
+            }) : c;
+          });
+          selectedCandidateIndices.clear();
+          scrapedCandidates.forEach((_, idx) => selectedCandidateIndices.add(idx));
+          renderResults(scrapedCandidates);
+        }
+      };
+
+      diceCrawlBtn?.addEventListener('click', async () => {
+        const status = document.getElementById('smarthire-scrape-status');
+        if (window.location.pathname.includes('/profile/') || window.location.pathname.includes('/candidates/')) {
+          if (status) status.innerText = 'Open Dice TalentSearch results list to auto-extract all profiles, or use 1-Click Scrape for this profile.';
+          return;
+        }
+        if (typeof window.collectDiceProfileTargets !== 'function') {
+          if (status) status.innerText = 'Dice collector script not ready. Reload the page and retry.';
+          return;
+        }
+        diceCrawlBtn.disabled = true;
+        if (status) status.innerText = 'Collecting candidate profile links from Dice search results...';
+        const collected = await window.collectDiceProfileTargets();
+        if (!collected || !collected.success) {
+          diceCrawlBtn.disabled = false;
+          if (status) status.innerText = collected?.error || 'No Dice profile links found.';
+          return;
+        }
+        const lim = parseInt(document.getElementById('smarthire-dice-crawl-limit')?.value || '0', 10) || 0;
+        chrome.runtime.sendMessage({
+          action: 'START_DICE_CRAWL',
+          payload: {
+            targets: collected.targets,
+            sourceTabUrl: window.location.href,
+            maxProfiles: lim,
+            delayMs: 1500
+          }
+        }, (res) => {
+          if (chrome.runtime.lastError || !res || !res.success) {
+            diceCrawlBtn.disabled = false;
+            if (status) status.innerText = res?.error || chrome.runtime.lastError?.message || 'Could not start Dice extraction.';
+            return;
+          }
+          if (res.state) applyDockDiceCrawlState(res.state);
+        });
+      });
+
+      diceStopBtn?.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ action: 'STOP_DICE_CRAWL' }, (res) => {
+          if (res && res.state) applyDockDiceCrawlState(res.state);
+        });
+      });
+
+      diceClearBtn?.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ action: 'CLEAR_DICE_CRAWL_STATE' }, (res) => {
+          if (res && res.state) applyDockDiceCrawlState(res.state);
+          scrapedCandidates = [];
+          selectedCandidateIndices.clear();
+          renderResults([]);
+        });
+      });
+
+      try {
+        chrome.runtime.sendMessage({ action: 'GET_DICE_CRAWL_STATE' }, (res) => {
+          if (chrome.runtime.lastError || !res?.state) return;
+          if (res.state.status !== 'idle' || (res.state.results && res.state.results.length > 0)) {
+            applyDockDiceCrawlState(res.state);
+          }
+        });
+        if (chrome?.storage?.onChanged) {
+          chrome.storage.onChanged.addListener((changes, areaName) => {
+            if (areaName === 'local' && changes.dice_crawl_state && changes.dice_crawl_state.newValue) {
+              applyDockDiceCrawlState(changes.dice_crawl_state.newValue);
+            }
+          });
+        }
+      } catch (_) {}
+    }
 
     // Workflow Studio Presets
     document.getElementById('preset-monster').addEventListener('click', () => {
@@ -1077,8 +1463,15 @@ Website: http://www.coolsofttech.com`;
             <input type="text" id="smarthire-comp-subject" />
           </div>
           <div class="smarthire-composer-field" style="flex:1;">
-            <label>Email Message & Formatted JD (Fully Editable)</label>
-            <textarea id="smarthire-comp-body" rows="12"></textarea>
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:3px;">
+              <label style="margin:0;">Email Message &amp; Formatted JD (Universal Search Format)</label>
+              <div style="display:inline-flex; border:1px solid #CBD5E1; border-radius:4px; overflow:hidden;">
+                <button type="button" id="smarthire-comp-tab-preview" style="padding:2px 8px; font-size:10px; font-weight:700; border:none; background:#2563EB; color:#FFFFFF; cursor:pointer;">Preview</button>
+                <button type="button" id="smarthire-comp-tab-edit" style="padding:2px 8px; font-size:10px; font-weight:700; border:none; background:#FFFFFF; color:#475569; cursor:pointer;">Edit Text</button>
+              </div>
+            </div>
+            <div id="smarthire-comp-preview" style="background:#FFFFFF; border:1px solid #CBD5E1; border-radius:6px; padding:12px 14px; max-height:260px; overflow-y:auto;"></div>
+            <textarea id="smarthire-comp-body" rows="12" style="display:none;"></textarea>
           </div>
         </div>
         <div class="smarthire-composer-footer">
@@ -1096,6 +1489,8 @@ Website: http://www.coolsofttech.com`;
     document.getElementById('smarthire-composer-close')?.addEventListener('click', closeOutreachComposer);
     document.getElementById('smarthire-comp-cancel')?.addEventListener('click', closeOutreachComposer);
     document.getElementById('smarthire-comp-send')?.addEventListener('click', sendOutreachEmailFromComposer);
+    document.getElementById('smarthire-comp-tab-preview')?.addEventListener('click', () => setDockComposerTab('preview', false));
+    document.getElementById('smarthire-comp-tab-edit')?.addEventListener('click', () => setDockComposerTab('edit', false));
 
     // Close on background click
     overlay.addEventListener('click', (e) => {
@@ -1103,11 +1498,38 @@ Website: http://www.coolsofttech.com`;
     });
   }
 
-  function openOutreachComposer(candidate, job) {
+  function setDockComposerTab(mode, isBulk) {
+    const prevBtn = document.getElementById(isBulk ? 'smarthire-bulk-tab-preview' : 'smarthire-comp-tab-preview');
+    const editBtn = document.getElementById(isBulk ? 'smarthire-bulk-tab-edit' : 'smarthire-comp-tab-edit');
+    const prevEl = document.getElementById(isBulk ? 'smarthire-bulk-preview' : 'smarthire-comp-preview');
+    const textEl = document.getElementById(isBulk ? 'smarthire-bulk-body' : 'smarthire-comp-body');
+    const showPreview = mode === 'preview';
+    if (prevBtn && editBtn) {
+      prevBtn.style.background = showPreview ? '#2563EB' : '#FFFFFF';
+      prevBtn.style.color = showPreview ? '#FFFFFF' : '#475569';
+      editBtn.style.background = showPreview ? '#FFFFFF' : '#2563EB';
+      editBtn.style.color = showPreview ? '#475569' : '#FFFFFF';
+    }
+    if (showPreview && prevEl && textEl) {
+      prevEl.innerHTML = isBulk
+        ? getDockEffectiveHtml(textEl.value, activeDockBulkBodyRaw, activeDockBulkHtml)
+        : getDockEffectiveHtml(textEl.value, activeDockDraftBodyRaw, activeDockDraftHtml);
+      prevEl.style.display = 'block';
+      textEl.style.display = 'none';
+    } else if (prevEl && textEl) {
+      prevEl.style.display = 'none';
+      textEl.style.display = 'block';
+    }
+  }
+
+  async function openOutreachComposer(candidate, job) {
     if (!candidate) return;
     activeOutreachCandidate = candidate;
     const targetJob = job || selectedJob;
-    const draft = generateOutreachDraft(candidate, targetJob);
+    const emailCfg = await ensureDockEmailConfig();
+    const draft = generateOutreachDraft(candidate, targetJob, emailCfg);
+    activeDockDraftBodyRaw = draft.body || '';
+    activeDockDraftHtml = draft.html || '';
 
     initOutreachComposerModal();
     const overlay = document.getElementById('smarthire-composer-overlay');
@@ -1130,6 +1552,7 @@ Website: http://www.coolsofttech.com`;
 
     const bodyInput = document.getElementById('smarthire-comp-body');
     if (bodyInput) bodyInput.value = draft.body;
+    setDockComposerTab('preview', false);
 
     const statusEl = document.getElementById('smarthire-comp-status');
     if (statusEl) statusEl.innerHTML = '';
@@ -1180,7 +1603,7 @@ Website: http://www.coolsofttech.com`;
       to,
       subject,
       body,
-      html: body.replace(/\n/g, '<br>')
+      html: getDockEffectiveHtml(document.getElementById('smarthire-comp-body')?.value || '', activeDockDraftBodyRaw, activeDockDraftHtml)
     };
 
     const handleSendResult = (res) => {
@@ -1287,8 +1710,15 @@ Website: http://www.coolsofttech.com`;
           </div>
 
           <div class="smarthire-composer-field" style="flex:1;">
-            <label>Message Body & Formatted JD Template (Fully Editable)</label>
-            <textarea id="smarthire-bulk-body" rows="11" style="font-size:11.5px;"></textarea>
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:3px;">
+              <label style="margin:0;">Message Body &amp; Formatted JD Template (Universal Search Format)</label>
+              <div style="display:inline-flex; border:1px solid #CBD5E1; border-radius:4px; overflow:hidden;">
+                <button type="button" id="smarthire-bulk-tab-preview" style="padding:2px 8px; font-size:10px; font-weight:700; border:none; background:#2563EB; color:#FFFFFF; cursor:pointer;">Preview</button>
+                <button type="button" id="smarthire-bulk-tab-edit" style="padding:2px 8px; font-size:10px; font-weight:700; border:none; background:#FFFFFF; color:#475569; cursor:pointer;">Edit Text</button>
+              </div>
+            </div>
+            <div id="smarthire-bulk-preview" style="background:#FFFFFF; border:1px solid #CBD5E1; border-radius:6px; padding:12px 14px; max-height:240px; overflow-y:auto;"></div>
+            <textarea id="smarthire-bulk-body" rows="11" style="display:none; font-size:11.5px;"></textarea>
           </div>
 
           <div class="smarthire-progress-container" id="smarthire-bulk-progress-container">
@@ -1310,12 +1740,14 @@ Website: http://www.coolsofttech.com`;
     document.getElementById('smarthire-bulk-close')?.addEventListener('click', closeBulkComposer);
     document.getElementById('smarthire-bulk-cancel')?.addEventListener('click', closeBulkComposer);
     document.getElementById('smarthire-bulk-send')?.addEventListener('click', sendBulkOutreachEmails);
+    document.getElementById('smarthire-bulk-tab-preview')?.addEventListener('click', () => setDockComposerTab('preview', true));
+    document.getElementById('smarthire-bulk-tab-edit')?.addEventListener('click', () => setDockComposerTab('edit', true));
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) closeBulkComposer();
     });
   }
 
-  function openBulkComposer() {
+  async function openBulkComposer() {
     if (!isUserAuthenticated || !currentUser) {
       alert('Authentication Required: Please sign in with your SmartHire ATS credentials to send bulk emails.');
       checkAndApplyAuthGate();
@@ -1359,42 +1791,20 @@ Website: http://www.coolsofttech.com`;
       `).join('');
     }
 
-    const cleanTitle = cleanJobTitle(selectedJob ? selectedJob.title : 'Technical Specialist');
-    let outreachData = null;
-    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.formatJobDescriptionForOutreach === 'function') {
-      outreachData = window.SmartHireMatchingEngine.formatJobDescriptionForOutreach(selectedJob, '{{firstName}}', currentUser || {});
-    }
+    const emailCfg = await ensureDockEmailConfig();
+    const draft = generateOutreachDraft({ name: '{{firstName}}', email: '' }, selectedJob, emailCfg);
+    activeDockBulkBodyRaw = draft.body || '';
+    activeDockBulkHtml = draft.html || '';
 
     const titleInput = document.getElementById('smarthire-bulk-job-title');
-    if (titleInput) titleInput.value = cleanTitle;
+    if (titleInput) titleInput.value = draft.cleanTitle || cleanJobTitle(selectedJob ? selectedJob.title : 'Technical Specialist');
 
     const subjInput = document.getElementById('smarthire-bulk-subject');
-    if (subjInput) subjInput.value = outreachData?.subject || `Direct Client: ${cleanTitle} — COOLSOFT LLC`;
+    if (subjInput) subjInput.value = draft.subject;
 
     const bodyInput = document.getElementById('smarthire-bulk-body');
-    if (bodyInput) {
-      bodyInput.value = outreachData?.body || `Hi {{firstName}},
-
-I hope this email finds you well.
-
-COOLSOFT LLC has an immediate opening for a ${cleanTitle} role that aligns closely with your expertise. Below is the position summary for your review:
-
-==================================================
-POSITION OVERVIEW
-==================================================
-• Role: ${cleanTitle}
-• Location: ${selectedJob?.location || 'United States'}
-• Work Authorization: US Citizen / Green Card / Authorized to Work in US
-
-If you are open to exploring this opportunity, please reply to this email with your updated resume, or let me know a convenient time for a brief introductory call.
-
-Best regards,
-
-${currentUser.name}
-Technical Recruiter | COOLSOFT LLC
-Email: ${currentUser.email}
-Website: http://www.coolsofttech.com`;
-    }
+    if (bodyInput) bodyInput.value = draft.body;
+    setDockComposerTab('preview', true);
 
     const progContainer = document.getElementById('smarthire-bulk-progress-container');
     if (progContainer) progContainer.style.display = 'none';
@@ -1474,10 +1884,13 @@ Website: http://www.coolsofttech.com`;
     let duplicateCount = 0;
     let failCount = 0;
 
+    const baseBulkHtml = getDockEffectiveHtml(document.getElementById('smarthire-bulk-body')?.value || '', activeDockBulkBodyRaw, activeDockBulkHtml);
+
     for (let i = 0; i < validCandidates.length; i++) {
       const cand = validCandidates[i];
       const firstName = (cand.name || 'there').split(' ')[0] || 'there';
       const personalizedBody = bodyTemplate.replace(/\{\{firstName\}\}/g, firstName);
+      const personalizedHtml = baseBulkHtml.replace(/\{\{firstName\}\}/g, escapeDockSimpleHtml(firstName));
 
       sendBtn.innerText = `Sending ${i + 1} of ${validCandidates.length}...`;
       const pct = Math.round(((i + 1) / validCandidates.length) * 100);
@@ -1489,7 +1902,7 @@ Website: http://www.coolsofttech.com`;
         to: cand.email,
         subject: subjectTemplate,
         body: personalizedBody,
-        html: personalizedBody.replace(/\n/g, '<br>')
+        html: personalizedHtml
       };
 
       try {
@@ -2211,7 +2624,7 @@ ${(match.interviewQuestions || [
               </span>
             </td>
             <td style="padding:6px 8px; border:1px solid #CBD5E1; color:#334155; line-height:1.4;">
-              ${r.resumeEvidence ? `<span>"${r.resumeEvidence}"</span>` : '<span style="color:#94A3B8; font-style:italic;">Not demonstrated in resume</span>'}
+              ${r.resumeEvidence ? `<span>${String(r.resumeEvidence).replace(/^["“]+|["”]+$/g, '')}</span>` : '<span style="color:#94A3B8; font-style:italic;">Not demonstrated in resume</span>'}
               ${r.gapOrQualification ? `<div style="color:#B45309; font-size:10px; margin-top:2px;">• ${r.gapOrQualification}</div>` : ''}
             </td>
           </tr>

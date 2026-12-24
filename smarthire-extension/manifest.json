@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "SmartHire Sourcing Copilot — Monster+ & Dice",
-  "version": "4.4.0",
+  "version": "4.9.0",
   "description": "1-Click talent sourcing copilot for Monster+ and Dice. Sync job requisitions from SmartHire ATS, generate boolean queries, scrape candidate contacts in 1 click, and export to Excel or ingest into ATS.",
   "permissions": [
     "activeTab",
     "storage",
     "clipboardWrite",
-    "scripting"
+    "scripting",
+    "sidePanel"
   ],
   "host_permissions": [
     "https://manage.monster.com/*",
@@ -20,12 +21,15 @@
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "SmartHire Sourcing Copilot v4.4",
+    "default_title": "SmartHire Sourcing Copilot v4.9",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
       "128": "icons/icon128.png"
     }
+  },
+  "side_panel": {
+    "default_path": "popup.html?mode=sidepanel"
   },
   "background": {
     "service_worker": "background.js"

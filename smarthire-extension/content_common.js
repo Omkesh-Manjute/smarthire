@@ -116,18 +116,18 @@
         const l = e.toLowerCase();
         if (l.includes('coolsofttech') || l.includes('coolsoft') || l.includes('smarthireus')) return false;
         if (l.includes('monster.com') && !l.endsWith('@contact.monster.com')) return false;
-        if (l.includes('dice.com') && !l.endsWith('@mail.dice.com')) return false;
+        if (l.endsWith('@dice.com') || /^(?:support|info|noreply|no-reply|donotreply|privacy|help)@/.test(l)) return false;
         return true;
       });
 
       if (clean.length === 0) return '';
 
-      // Prefer consumer domains or candidate relay emails
+      // Prefer consumer domains or candidate relay emails (including any *.dice.com relay subdomain)
       const preferred = clean.find(e => {
         const l = e.toLowerCase();
         return l.endsWith('@gmail.com') || l.endsWith('@yahoo.com') || l.endsWith('@hotmail.com') ||
                l.endsWith('@outlook.com') || l.endsWith('@icloud.com') || l.endsWith('@aol.com') ||
-               l.endsWith('@contact.monster.com') || l.endsWith('@mail.dice.com');
+               l.endsWith('@contact.monster.com') || l.endsWith('.dice.com');
       });
 
       return preferred || clean[0];
@@ -317,6 +317,49 @@
       } catch (err) {
         sendResponse({ success: false, error: err.message });
       }
+      return true;
+    }
+
+    if (request.action === 'COLLECT_DICE_PROFILE_TARGETS') {
+      (async () => {
+        try {
+          if (typeof window.collectDiceProfileTargets !== 'function') {
+            sendResponse({ success: false, error: 'Dice collector script not loaded on this tab.', targets: [] });
+            return;
+          }
+          const result = await window.collectDiceProfileTargets();
+          sendResponse(result);
+        } catch (err) {
+          sendResponse({ success: false, error: err.message, targets: [] });
+        }
+      })();
+      return true;
+    }
+
+    if (request.action === 'SCRAPE_DICE_PROFILE_DETAIL') {
+      (async () => {
+        try {
+          if (typeof window.scrapeDiceProfilePage !== 'function') {
+            sendResponse({ success: false, error: 'Dice profile scraper not loaded on this tab.' });
+            return;
+          }
+          const cand = await window.scrapeDiceProfilePage(null, {
+            waitForReady: true,
+            timeoutMs: request.timeoutMs || 12000
+          });
+          if (cand && cand.__blocked) {
+            sendResponse({ success: false, blocked: true, error: cand.reason });
+            return;
+          }
+          if (!cand) {
+            sendResponse({ success: false, error: 'Profile details did not finish loading.' });
+            return;
+          }
+          sendResponse({ success: true, candidate: cand });
+        } catch (err) {
+          sendResponse({ success: false, error: err.message });
+        }
+      })();
       return true;
     }
   });

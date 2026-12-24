@@ -5,40 +5,53 @@
   padding: 0;
 }
 
-body {
-  width: 680px;
-  max-height: 590px;
+html, body {
   margin: 0;
   padding: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  font-size: 12px;
+  font-size: 11.5px;
   color: #0F172A;
   background-color: #F8FAFC;
   overflow-x: hidden;
   overflow-y: auto;
 }
 
+body.mode-popup {
+  width: 520px;
+  max-height: 540px;
+}
+
+body.mode-sidepanel,
+body.mode-window {
+  width: 100%;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
 .extension-container {
   display: flex;
   flex-direction: column;
   min-height: 100%;
+  width: 100%;
 }
 
 /* Header */
 .top-header {
   background: #0F172A;
   color: #FFFFFF;
-  padding: 10px 16px;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   border-bottom: 1px solid #1E293B;
 }
 
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  min-width: 0;
 }
 
 .brand-logo {
@@ -46,23 +59,53 @@ body {
 }
 
 .brand-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: #F8FAFC;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header-right-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.header-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #1E293B;
+  border: 1px solid #334155;
+  color: #CBD5E1;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.header-icon-btn:hover {
+  background: #334155;
+  color: #FFFFFF;
+  border-color: #60A5FA;
 }
 
 .status-badge {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   background: #1E293B;
   border: 1px solid #334155;
   border-radius: 12px;
-  padding: 3px 8px;
-  font-size: 11px;
+  padding: 2px 7px;
+  font-size: 10.5px;
   color: #E2E8F0;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .status-dot {
@@ -74,10 +117,10 @@ body {
 
 /* Main Body */
 .main-body {
-  padding: 12px 16px;
+  padding: 9px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   flex: 1;
 }
 
@@ -85,7 +128,7 @@ body {
   background: #FFFFFF;
   border: 1px solid #E2E8F0;
   border-radius: 6px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
@@ -288,6 +331,97 @@ body {
   text-align: center;
 }
 
+/* Dice Multi-Profile Auto-Extract Controls */
+.dice-crawl-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #E2E8F0;
+}
+
+.dice-crawl-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn-dice-crawl {
+  flex: 1;
+  background: #0F172A;
+  color: #FFFFFF;
+  padding: 7px 10px;
+}
+.btn-dice-crawl:hover {
+  background: #1E293B;
+}
+.btn-dice-crawl:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.dice-limit-select {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+  background: #F8FAFC;
+  border: 1px solid #CBD5E1;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.btn-dice-stop {
+  background: #DC2626;
+  color: #FFFFFF;
+  padding: 7px 12px;
+}
+.btn-dice-stop:hover {
+  background: #B91C1C;
+}
+
+.dice-crawl-progress-wrap {
+  margin-top: 6px;
+}
+
+.dice-crawl-progress-track {
+  width: 100%;
+  height: 5px;
+  background: #E2E8F0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.dice-crawl-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: #EA580C;
+  transition: width 0.25s ease;
+}
+
+.dice-crawl-meta {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: #475569;
+  font-weight: 500;
+}
+
+.dice-clear-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #64748B;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.dice-clear-link:hover {
+  color: #DC2626;
+}
+
 /* Authentic Excel-Style Table (Rule 9) */
 .table-section {
   padding: 8px 10px;
@@ -297,7 +431,9 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 
 .select-all-group {
@@ -315,7 +451,8 @@ body {
 
 .export-btn-group {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .btn-tool {
@@ -337,11 +474,16 @@ body {
 }
 
 .table-scroll-container {
-  max-height: 200px;
+  max-height: 220px;
   overflow-x: auto;
   overflow-y: auto;
   border: 1px solid #CBD5E1;
   background: #FFFFFF;
+}
+
+body.mode-sidepanel .table-scroll-container,
+body.mode-window .table-scroll-container {
+  max-height: 42vh;
 }
 
 .excel-grid {
