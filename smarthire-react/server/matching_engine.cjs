@@ -2240,21 +2240,11 @@ Website: http://www.coolsofttech.com`;
     const job = (typeof jobInput === 'string') ? { description: jobInput } : (jobInput || {});
     const rawTitle = String(job.title || job.positionTitle || 'Technical Specialist').trim();
     const cleanTitle = cleanJobTitleForSearch(rawTitle) || 'Technical Specialist';
-    const scrubbedTitle = scrubOutreachConfidential(rawTitle, job) || cleanTitle;
+    const scrubbedTitle = String(scrubOutreachConfidential(rawTitle, job) || cleanTitle).replace(/^[\s\-—–:|/]+/, '').trim() || cleanTitle;
     const rawSourceText = String(job.rawDescription || job.description || job.fullDescription || '');
 
-    // Resolve Work Mode (Remote / Hybrid / Onsite)
-    const rawModeText = `${job.workMode || ''} ${rawSourceText}`.toLowerCase();
-    let resolvedWorkMode = job.workMode || 'Onsite';
-    if (/\bremote\b/i.test(job.workMode || '') || /\b100%\s*remote\b|\bfully\s*remote\b/i.test(rawModeText)) {
-      resolvedWorkMode = 'Remote';
-    } else if (/\bhybrid\b/i.test(rawModeText)) {
-      resolvedWorkMode = 'Hybrid';
-    } else if (/\bonsite\b|\bon-site\b|\bin-office\b|\bin\s*office\b/i.test(rawModeText)) {
-      resolvedWorkMode = 'Onsite';
-    } else if (['contract', 'full-time', 'c2c', 'w2'].includes(String(resolvedWorkMode).toLowerCase())) {
-      resolvedWorkMode = 'Onsite';
-    }
+    // Resolve Work Mode (Remote / Hybrid / Onsite) using shared accurate JD detector
+    const resolvedWorkMode = detectReqWorkMode(job, rawSourceText);
 
     const resolvedLocation = String(job.location || (job.city ? `${job.city}${job.state ? `, ${job.state}` : ''}` : '') || '').trim();
     const durationVal = computeDurationText(job.startDate, job.endDate, job.duration);
@@ -2288,26 +2278,63 @@ Website: http://www.coolsofttech.com`;
       .replace(/We are an equal opportunity employer[\s\S]*$/i, '')
       .trim();
 
-    const extractSection = (rx) => {
-      const m = sanitizedDesc.match(rx);
-      return m && m[1] ? m[1].trim() : '';
-    };
-
-    const stopLookahead = '(?=(?:\\n\\s*|\\s+)(?:Key\\s+Roles|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities(?:\\s+and\\s+Duties)?|Duties(?:\\s+and\\s+Responsibilities)?|Daily\\s+Duties|Required\\s+(?:Qualifications|Skills)|Minimum\\s+(?:Qualifications|Requirements)|Requirements|Key\\s+Qualifications|Qualifications(?:\\s+Required)?|Skills|Technical\\s+Skills|Preferred\\s+(?:Qualifications|Skills)|Nice\\s+to\\s+Have|Desired\\s+Skills|Education|Work\\s+Schedule|Interview\\s+Process)\\s*(?:\\([^)]*\\))?\\s*:|$)';
-    const noteText = extractSection(new RegExp(`(?:Note|Key\\s+Notes|Work\\s+Schedule)\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
-    const respText = extractSection(new RegExp(`(?:Key\\s+Roles\\s*&\\s*Responsibilities|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities(?:\\s+and\\s+Duties)?|Duties(?:\\s+and\\s+Responsibilities)?|Daily\\s+Duties)\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
-    const reqText = extractSection(new RegExp(`(?:Required\\s+(?:Qualifications|Skills)|Minimum\\s+(?:Qualifications|Requirements)|Key\\s+Qualifications|Qualifications(?:\\s+Required)?|Requirements|Technical\\s+Skills|Skills)\\s*(?:\\([^)]*\\))?\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
-    const prefText = extractSection(new RegExp(`(?:Preferred\\s+(?:Qualifications|Skills)|Desired\\s+Skills|Nice\\s+to\\s+Have)\\s*(?:\\([^)]*\\))?\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
-    const descOnlyText = extractSection(new RegExp(`(?:Position\\s+Summary|About\\s+the\\s+Role|Description|Scope\\s+of\\s+(?:the\\s+)?(?:project|work))\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+    // Parse raw JD sequentially into clean buckets so NO section from JobsInHand is ever silently dropped
+    const sectionHeaderPattern = '(?:^|\\n\\s*|\\s+)(?:(?:[IVX]+\\.|\\d+\\.)\\s*)?((?<!\\bPls\\s)(?<!\\bPlease\\s)Note|Key\\s+Notes|Work\\s+Schedule|Position\\s+Summary|About\\s+the\\s+Role|Description|Scope\\s+of\\s+(?:the\\s+)?(?:project|work)|Key\\s+Roles\\s*&\\s*Responsibilities|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities(?:\\s+and\\s+Duties)?|Duties(?:\\s+and\\s+Responsibilities)?|Daily\\s+Duties(?:\\s*\\/\\s*Responsibilities)?|Candidate\\s+Skills\\s+and\\s+Qualifications|Required\\s+(?:Qualifications|Skills)|Minimum\\s+(?:Qualifications|Requirements)|Key\\s+Qualifications|Qualifications(?:\\s+Required)?|Requirements|Technical\\s+Skills|Preferred\\s+(?:Qualifications|Skills)|Desired\\s+Skills|Nice\\s+to\\s+Have|Additional\\s+(?:Skills|Requirements|Qualifications)|Education|Certifications|Deliverables|Terms\\s+of\\s+Service|Work\\s+Hours\\s+and\\s+Location|Work\\s+Hours|Interview\\s+Process|Skills)\\s*(?:\\([^)]*\\))?\\s*:';
+    const headerRegex = new RegExp(sectionHeaderPattern, 'gi');
+    const foundHeaders = [];
+    let hm;
+    while ((hm = headerRegex.exec(sanitizedDesc)) !== null) {
+      foundHeaders.push({
+        label: String(hm[1] || '').replace(/\s+/g, ' ').trim(),
+        start: hm.index,
+        contentStart: hm.index + hm[0].length
+      });
+    }
 
     let cleanSummaryText = '';
     let safeResponsibilities = [];
     let safeReqSkills = [];
     let safePrefSkills = [];
+    let safeAdditional = [];
 
-    if (respText || reqText || prefText || descOnlyText) {
+    if (foundHeaders.length > 0) {
+      const noteChunks = [];
+      const summaryChunks = [];
+      const respChunks = [];
+      const reqChunks = [];
+      const prefChunks = [];
+      const addChunks = [];
+
+      foundHeaders.forEach((h, i) => {
+        const endIdx = (i + 1 < foundHeaders.length) ? foundHeaders[i + 1].start : sanitizedDesc.length;
+        const bodySlice = sanitizedDesc.slice(h.contentStart, endIdx).trim();
+        if (!bodySlice) return;
+        const lbl = h.label.toLowerCase();
+        if (/^(?:note|key\s+notes|work\s+schedule)$/.test(lbl)) {
+          noteChunks.push(bodySlice);
+        } else if (/^(?:position\s+summary|about\s+the\s+role|description|scope\s+of)/.test(lbl)) {
+          summaryChunks.push(bodySlice);
+        } else if (/responsibilit|duties|key\s+roles/.test(lbl)) {
+          respChunks.push(bodySlice);
+        } else if (/candidate\s+skills|required|minimum|qualifications|requirements|technical\s+skills|^skills$/.test(lbl)) {
+          reqChunks.push(bodySlice);
+        } else if (/preferred|desired|nice\s+to\s+have/.test(lbl)) {
+          prefChunks.push(bodySlice);
+        } else if (/additional\s+(?:skills|requirements|qualifications)|education|certifications|deliverables|terms\s+of\s+service|work\s+hours/.test(lbl)) {
+          addChunks.push(`${h.label}: ${bodySlice}`);
+        } else if (!/interview\s+process/.test(lbl)) {
+          addChunks.push(`${h.label}: ${bodySlice}`);
+        }
+      });
+
+      const descOnlyText = summaryChunks.join('\n').trim();
+      const respText = respChunks.join('\n').trim();
+      const reqText = reqChunks.join('\n').trim();
+      const prefText = prefChunks.join('\n').trim();
+      const noteText = noteChunks.join('\n').trim();
+
       if (descOnlyText && !respText) {
-        const descBullets = splitSentencesToBullets(descOnlyText, 40);
+        const descBullets = splitSentencesToBullets(descOnlyText, 50);
         if (descBullets.length > 2) {
           cleanSummaryText = descBullets.slice(0, 2).join(' ');
           safeResponsibilities = descBullets.slice(2);
@@ -2316,13 +2343,36 @@ Website: http://www.coolsofttech.com`;
         }
       } else {
         cleanSummaryText = scrubOutreachConfidential(descOnlyText || '', job);
-        if (respText) safeResponsibilities = splitSentencesToBullets(respText, 40);
+        if (respText) safeResponsibilities = splitSentencesToBullets(respText, 50);
       }
-      if (reqText) safeReqSkills = splitSentencesToBullets(reqText, 40);
-      if (prefText) safePrefSkills = splitSentencesToBullets(prefText, 30);
+      if (reqText) safeReqSkills = splitSentencesToBullets(reqText, 50);
+      if (prefText) safePrefSkills = splitSentencesToBullets(prefText, 40);
+      addChunks.forEach(chunk => {
+        const colonIdx = chunk.indexOf(':');
+        const heading = colonIdx > 0 ? chunk.slice(0, colonIdx).trim() : '';
+        const content = colonIdx > 0 ? chunk.slice(colonIdx + 1).trim() : chunk;
+        const bullets = splitSentencesToBullets(content, 40);
+        if (bullets.length > 0) {
+          if (heading) safeAdditional.push(`${heading.toUpperCase()}:`);
+          safeAdditional.push(...bullets);
+        }
+      });
+
+      if (noteText) {
+        const noteBullets = splitSentencesToBullets(noteText, 30);
+        noteBullets.forEach(nb => {
+          const cleanedNote = scrubOutreachConfidential(nb, job);
+          if (!cleanedNote) return;
+          if (/hybrid|onsite|remote|schedule|interview|local|residen/i.test(cleanedNote)) {
+            safeResponsibilities.unshift(cleanedNote);
+          } else if (cleanedNote.length > 35 && !/deadline|submit|est\b|pst\b|cst\b/i.test(cleanedNote)) {
+            safeResponsibilities.push(cleanedNote);
+          }
+        });
+      }
     } else {
-      const sourceBody = descOnlyText || sanitizedDesc;
-      const sentences = splitSentencesToBullets(sourceBody, 50);
+      const sourceBody = sanitizedDesc;
+      const sentences = splitSentencesToBullets(sourceBody, 60);
       const sumBucket = [];
       sentences.forEach((s) => {
         const sl = s.toLowerCase();
@@ -2341,17 +2391,6 @@ Website: http://www.coolsofttech.com`;
       cleanSummaryText = sumBucket.join(' ');
     }
 
-    // Add work schedule/interview note bullet if informative
-    if (noteText) {
-      const noteBullets = splitSentencesToBullets(noteText, 4);
-      noteBullets.forEach(nb => {
-        const cleanedNote = scrubOutreachConfidential(nb, job);
-        if (cleanedNote && /hybrid|onsite|remote|schedule|interview/i.test(cleanedNote)) {
-          safeResponsibilities.unshift(cleanedNote);
-        }
-      });
-    }
-
     // Fallback required skills from job.skills array when JD had no explicit qualifications section
     if (safeReqSkills.length === 0 && Array.isArray(job.skills) && job.skills.length > 0) {
       safeReqSkills = job.skills.map(s => `Strong hands-on experience with ${String(s).trim()}.`).slice(0, 8);
@@ -2360,6 +2399,7 @@ Website: http://www.coolsofttech.com`;
     safeResponsibilities = safeResponsibilities.map(r => scrubOutreachConfidential(r, job)).filter(r => r && r.length > 8 && !isConfidentialLine(r));
     safeReqSkills = safeReqSkills.map(s => scrubOutreachConfidential(s, job)).filter(s => s && s.length > 4 && !isConfidentialLine(s));
     safePrefSkills = safePrefSkills.map(s => scrubOutreachConfidential(s, job)).filter(s => s && s.length > 4 && !isConfidentialLine(s));
+    safeAdditional = safeAdditional.map(s => isEmailSubheadingLine(s) ? s : scrubOutreachConfidential(s, job)).filter(s => s && (isEmailSubheadingLine(s) || (s.length > 4 && !isConfidentialLine(s))));
     cleanSummaryText = scrubOutreachConfidential(cleanSummaryText, job)
       .replace(/POSITION OVERVIEW[\s\S]*?(?=\n\n|$)/i, '')
       .trim();
@@ -2393,6 +2433,9 @@ Website: http://www.coolsofttech.com`;
     }
     if (safePrefSkills.length > 0) {
       textSections.push('PREFERRED QUALIFICATIONS\n' + formatPlainList(safePrefSkills));
+    }
+    if (safeAdditional.length > 0) {
+      textSections.push('ADDITIONAL SKILLS & DETAILS\n' + formatPlainList(safeAdditional));
     }
 
     const body = `Hi ${recipientName},
@@ -2431,6 +2474,7 @@ ${plainSigPrefix}${finalSignatureText}`;
   ${safeResponsibilities.length > 0 ? `<div style="${headingStyle}">Key Roles &amp; Responsibilities</div>${renderUniversalBulletListHtml(safeResponsibilities)}` : ''}
   ${safeReqSkills.length > 0 ? `<div style="${headingStyle}">Required Qualifications &amp; Skills</div>${renderUniversalBulletListHtml(safeReqSkills)}` : ''}
   ${safePrefSkills.length > 0 ? `<div style="${headingStyle}">Preferred Qualifications</div>${renderUniversalBulletListHtml(safePrefSkills)}` : ''}
+  ${safeAdditional.length > 0 ? `<div style="${headingStyle}">Additional Skills &amp; Details</div>${renderUniversalBulletListHtml(safeAdditional)}` : ''}
   <p style="margin:16px 0 10px 0;">If you are interested and available, please reply with your <strong>updated resume</strong>, <strong>best contact number</strong>, and <strong>availability for an interview</strong>.</p>
   <p style="margin:0 0 10px 0;">Looking forward to hearing from you.</p>
   ${formatSignatureHtmlBlock(finalSignatureText)}
@@ -2487,7 +2531,7 @@ ${plainSigPrefix}${finalSignatureText}`;
       if (lines.length === 0) return;
 
       const first = lines[0];
-      if (/^(?:ABOUT THE ROLE|KEY ROLES & RESPONSIBILITIES|REQUIRED QUALIFICATIONS & SKILLS|PREFERRED QUALIFICATIONS|KEY QUALIFICATIONS & SKILLS|JOB RESPONSIBILITIES & SCOPE|WORK SCHEDULE & INTERVIEW DETAILS)$/i.test(first)) {
+      if (/^(?:ABOUT THE ROLE|KEY ROLES & RESPONSIBILITIES|REQUIRED QUALIFICATIONS & SKILLS|PREFERRED QUALIFICATIONS|ADDITIONAL SKILLS & DETAILS|KEY QUALIFICATIONS & SKILLS|JOB RESPONSIBILITIES & SCOPE|WORK SCHEDULE & INTERVIEW DETAILS)$/i.test(first)) {
         outParts.push(`<div style="${headingStyle}">${escapeEmailHtml(first)}</div>`);
         const rest = lines.slice(1);
         const bulletItems = rest.filter(l => /^[•\-*]\s+/.test(l)).map(l => l.replace(/^[•\-*]\s+/, '').trim());
