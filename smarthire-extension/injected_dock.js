@@ -16,14 +16,18 @@
   let scrapedCandidates = [];
   let cachedCredits = null;
   
-  // Synchronous jobs initialization (guarantees all 180 jobs are ready immediately)
-  let allJobs = (window.SMARTHIRE_BUNDLED_JOBS && Array.isArray(window.SMARTHIRE_BUNDLED_JOBS)) 
-    ? window.SMARTHIRE_BUNDLED_JOBS 
-    : [
-        { id: '159287', title: 'Microsoft .NET Developer', location: 'Richmond, VA', skills: ['.NET Core', 'C#', 'SQL Server', 'Angular', 'Web API'] },
-        { id: '159023', title: 'Business Analyst', location: 'Columbia, SC', skills: ['SharePoint', 'MS Excel', 'Agile', 'Requirements Gathering'] },
-        { id: '159281', title: 'Information Technology Administrator', location: 'Madison, WI', skills: ['Windows Server', 'SOC', 'Active Directory', 'Azure'] }
-      ];
+  // Synchronous jobs initialization (filtered to Open US direct-client jobs matching Universal Search)
+  let rawBundledJobs = (window.SMARTHIRE_BUNDLED_JOBS && Array.isArray(window.SMARTHIRE_BUNDLED_JOBS))
+    ? window.SMARTHIRE_BUNDLED_JOBS
+    : [];
+  let allJobs = (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.filterActiveDirectRequisitions === 'function')
+    ? window.SmartHireMatchingEngine.filterActiveDirectRequisitions(rawBundledJobs)
+    : rawBundledJobs.filter(j => {
+        const st = String(j?.status || 'Open').toLowerCase();
+        const id = String(j?.id || j?.reqId || '');
+        const src = `${j?.source || ''} ${j?.client || ''}`.toLowerCase();
+        return !['closed', 'expired', 'inactive', 'filled', 'cancelled', 'bank', 'banked', 'hold', 'on hold'].includes(st) && !src.includes('infoorigin') && id.length !== 4;
+      });
   let filteredJobs = [...allJobs];
   let selectedJob = allJobs.length > 0 ? allJobs[0] : null;
 
@@ -222,7 +226,7 @@ Website: http://www.coolsofttech.com`;
     // 1. Discreet 38px Shield Logo Trigger (No long text strip!)
     const trigger = document.createElement('div');
     trigger.id = 'smarthire-copilot-trigger';
-    trigger.title = 'SmartHire ATS Sourcing Copilot v4.9 (Click to Open)';
+    trigger.title = 'SmartHire ATS Sourcing Copilot v5.0 (Click to Open)';
     trigger.innerHTML = `
       <svg width="22" height="22" viewBox="0 0 24 24" fill="#3B82F6">
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -249,7 +253,7 @@ Website: http://www.coolsofttech.com`;
             <path d="m9 11 2 2 4-4" stroke="#ffffff" stroke-width="2.5" fill="none"/>
           </svg>
           <span style="font-weight:700; font-size:13px; letter-spacing:-0.02em; white-space:nowrap;">SmartHire Copilot</span>
-          <span style="background:#1E293B; color:#93C5FD; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #334155; white-space:nowrap;">v4.9 Live</span>
+          <span style="background:#1E293B; color:#93C5FD; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #334155; white-space:nowrap;">v5.0 Live</span>
         </div>
         <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
           <button type="button" id="smarthire-drawer-reset" class="smarthire-dock-icon-btn" title="Snap dock back to right side">
@@ -2987,11 +2991,19 @@ ${(match.interviewQuestions || [
 
     const handleJobsData = (jobsList) => {
       if (Array.isArray(jobsList) && jobsList.length > 0) {
-        allJobs = jobsList;
+        const filtered = (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.filterActiveDirectRequisitions === 'function')
+          ? window.SmartHireMatchingEngine.filterActiveDirectRequisitions(jobsList)
+          : jobsList.filter(j => {
+              const st = String(j?.status || 'Open').toLowerCase();
+              const id = String(j?.id || j?.reqId || '');
+              const src = `${j?.source || ''} ${j?.client || ''}`.toLowerCase();
+              return !['closed', 'expired', 'inactive', 'filled', 'cancelled', 'bank', 'banked', 'hold', 'on hold'].includes(st) && !src.includes('infoorigin') && id.length !== 4;
+            });
+        allJobs = filtered;
         filteredJobs = [...allJobs];
         renderJobsSelect(false);
       } else if (badge) {
-        badge.innerText = `${allJobs.length} Jobs`;
+        badge.innerText = `${allJobs.length} Open`;
       }
     };
 

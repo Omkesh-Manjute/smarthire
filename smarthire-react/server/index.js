@@ -6001,20 +6001,30 @@ function parseLooseJobDate(val) {
 
 export function extractJobDeadlineDate(job) {
   if (!job) return null;
+  let dl = null;
   const explicit = job.deadline || job.submissionDeadline;
   if (explicit) {
-    const d = parseLooseJobDate(explicit);
-    if (d) return d;
+    dl = parseLooseJobDate(explicit);
   }
-  const desc = `${job.rawDescription || ''}\n${job.description || ''}`;
-  if (desc) {
-    const m = desc.match(/(?:submission\s*deadline|deadline|due\s*date|due\s*by|due\s*to\s*[a-z]+|closes?)\s*[:\-]?\s*(?:due\s*to\s*[a-z]+\s*)?(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}-[A-Za-z]{3}-\d{2,4})/i);
-    if (m && m[1]) {
-      const d = parseLooseJobDate(m[1]);
-      if (d) return d;
+  if (!dl) {
+    const desc = `${job.rawDescription || ''}\n${job.description || ''}`;
+    if (desc) {
+      const m = desc.match(/(?:submission\s*deadline|deadline|due\s*date|due\s*by|due\s*to\s*[a-z]+|closes?)\s*[:\-]?\s*(?:due\s*to\s*[a-z]+\s*)?(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}-[A-Za-z]{3}-\d{2,4})/i);
+      if (m && m[1]) {
+        dl = parseLooseJobDate(m[1]);
+      }
     }
   }
-  return null;
+  // Recover vendor year-typo deadlines (e.g. "January 8, 2026" on a job posted "22-Dec-2026" -> Jan 8, 2027)
+  if (dl) {
+    const postTs = getJobPostedTimestamp(job);
+    if (postTs > 0 && (postTs - dl.getTime()) > 180 * 24 * 60 * 60 * 1000) {
+      const fixed = new Date(dl);
+      fixed.setFullYear(new Date(postTs).getFullYear() + 1);
+      return fixed;
+    }
+  }
+  return dl;
 }
 
 export function getJobPostedTimestamp(job) {
@@ -6067,7 +6077,17 @@ app.get('/api/jobs', (_req, res) => {
   let hasStatusChange = false;
   
   jobsStore.forEach(job => {
-    if (job.status !== 'Closed' && job.status !== 'Expired' && isJobExpired(job)) {
+    const postTs = getJobPostedTimestamp(job);
+    const rawDl = job.deadline ? parseLooseJobDate(job.deadline) : null;
+    if (rawDl && postTs > 0 && (postTs - rawDl.getTime()) > 180 * 24 * 60 * 60 * 1000) {
+      const fixedDl = new Date(rawDl);
+      fixedDl.setFullYear(new Date(postTs).getFullYear() + 1);
+      job.deadline = fixedDl.toISOString().slice(0, 10);
+      if (job.status === 'Closed' && !isJobExpired(job)) {
+        job.status = 'Open';
+      }
+      hasStatusChange = true;
+    } else if (job.status !== 'Closed' && job.status !== 'Expired' && isJobExpired(job)) {
       job.status = 'Closed';
       hasStatusChange = true;
     }

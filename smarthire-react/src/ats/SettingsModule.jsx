@@ -405,7 +405,7 @@ function SettingsModule() {
           {/* Quick Extension Download Banner */}
           <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 12, padding: '12px 18px', marginBottom: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
             <div>
-              <strong style={{ fontSize: 13, color: '#0F172A' }}>SmartHire Sourcing Chrome Extension v4.9</strong>
+              <strong style={{ fontSize: 13, color: '#0F172A' }}>SmartHire Sourcing Chrome Extension v5.0</strong>
               <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>
                 Extract Monster+ & Dice candidate profiles in 1 click. Outreach emails send automatically using your configured work email below.
               </p>
@@ -910,7 +910,7 @@ function SettingsModule() {
                     SmartHire Sourcing Copilot
                   </h4>
                   <span style={{ background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', fontSize: 11, fontWeight: 700, padding: '2px 8px', borderRadius: 4 }}>
-                    v4.9 Production
+                    v5.0 Production
                   </span>
                 </div>
                 <p style={{ margin: 0, fontSize: 13, color: '#475569', lineHeight: 1.5 }}>

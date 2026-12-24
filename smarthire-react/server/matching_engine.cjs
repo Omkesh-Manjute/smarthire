@@ -164,6 +164,11 @@
         if (/search\s+filter/i.test(lower)) return false;
         if (/filter\s+by/i.test(lower)) return false;
         if (/degree\/major/i.test(lower)) return false;
+        if (/^keyword\s*:\s*\(/i.test(lower)) return false;
+        if (/^messaging\s*\d*$/i.test(lower)) return false;
+        if (/remaining\s+views|apply\s+filters|set as defaults|save this search|enhance with ai/i.test(lower)) return false;
+        if (/hi\s+[a-z]+[.,!]?\s+(?:hope you are doing well[.,!]?\s*)?i recently applied/i.test(lower)) return false;
+        if (/i recently applied for (?:a|the)\b/i.test(lower)) return false;
         if (/^(?:back|contact|send|add|export|view|save|actions|next|previous|print|share|download|close|cancel|submit|edit|delete|more|filter|sort|search|login|sign in|sign out|need help\?|post a job|create campaign|clear all|undo|update)$/i.test(lower)) return false;
         if (/^(?:overview|profile|resume|activity|notes|candidate details)$/i.test(lower)) return false;
         if (/^select a card/i.test(lower)) return false;
@@ -188,6 +193,8 @@
         const segLower = seg.toLowerCase();
         if (/^(?:candidate|profile|updated|viewed|contact|select a card|sms opt-in|open in)/i.test(segLower)) continue;
         if (/(?:expand|collapse)\s+search\s+filter|search\s+filter|filter\s+by|degree\/major/i.test(segLower)) continue;
+        if (/^keyword\s*:\s*\(/i.test(segLower) || /remaining\s+views|apply\s+filters|save this search/i.test(segLower)) continue;
+        if (/hi\s+[a-z]+[.,!]?\s+(?:hope you are doing well[.,!]?\s*)?i recently applied/i.test(segLower) || /i recently applied for (?:a|the)\b/i.test(segLower)) continue;
 
         for (const kw of matchKeywords) {
           if (segLower.includes(kw.toLowerCase())) {
@@ -2181,7 +2188,7 @@ Website: http://www.coolsofttech.com`;
     return `<ul style="margin:0 0 14px 0; padding-left:20px;">${liHtml}</ul>`;
   }
 
-  function splitSentencesToBullets(text, maxCount = 12) {
+  function splitSentencesToBullets(text, maxCount = 40) {
     if (!text) return [];
     const cleaned = String(text)
       .replace(/\r\n/g, '\n')
@@ -2277,7 +2284,7 @@ Website: http://www.coolsofttech.com`;
       .replace(/Submission\s*deadline\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
       .replace(/Start\s*date\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
       .replace(/End\s*date\s*:?\s*[\d\/\:\sAMPamp,\-]+/gi, '')
-      .replace(/Client\s*Info\s*:\s*[^\n\r]+/gi, '')
+      .replace(/Client\s*Info\s*:\s*[^\n\r*]*?(?=(?:\s+\b(?:Note|Start|End|Description|Submission|Work\s+Schedule|Interview|Location|Responsibilities|Requirements|Qualifications)\b\s*:|\s*\*|\n|$))/gi, '')
       .replace(/We are an equal opportunity employer[\s\S]*$/i, '')
       .trim();
 
@@ -2286,10 +2293,10 @@ Website: http://www.coolsofttech.com`;
       return m && m[1] ? m[1].trim() : '';
     };
 
-    const stopLookahead = '(?=(?:\\n\\s*)?(?:Key\\s+Roles|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities|Daily\\s+Duties|Required\\s+(?:Qualifications|Skills)|Minimum\\s+Qualifications|Qualifications|Preferred\\s+(?:Qualifications|Skills)|Nice\\s+to\\s+Have|Desired\\s+Skills|Education|Work\\s+Schedule|Interview\\s+Process)\\s*(?:\\([^)]*\\))?\\s*:|$)';
+    const stopLookahead = '(?=(?:\\n\\s*|\\s+)(?:Key\\s+Roles|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities(?:\\s+and\\s+Duties)?|Duties(?:\\s+and\\s+Responsibilities)?|Daily\\s+Duties|Required\\s+(?:Qualifications|Skills)|Minimum\\s+(?:Qualifications|Requirements)|Requirements|Key\\s+Qualifications|Qualifications(?:\\s+Required)?|Skills|Technical\\s+Skills|Preferred\\s+(?:Qualifications|Skills)|Nice\\s+to\\s+Have|Desired\\s+Skills|Education|Work\\s+Schedule|Interview\\s+Process)\\s*(?:\\([^)]*\\))?\\s*:|$)';
     const noteText = extractSection(new RegExp(`(?:Note|Key\\s+Notes|Work\\s+Schedule)\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
-    const respText = extractSection(new RegExp(`(?:Key\\s+Roles\\s*&\\s*Responsibilities|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities|Daily\\s+Duties)\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
-    const reqText = extractSection(new RegExp(`(?:Required\\s+(?:Qualifications|Skills)|Minimum\\s+Qualifications|Key\\s+Qualifications|Qualifications)\\s*(?:\\([^)]*\\))?\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+    const respText = extractSection(new RegExp(`(?:Key\\s+Roles\\s*&\\s*Responsibilities|Roles\\s*&\\s*Responsibilities|Job\\s+Responsibilities|Responsibilities(?:\\s+and\\s+Duties)?|Duties(?:\\s+and\\s+Responsibilities)?|Daily\\s+Duties)\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
+    const reqText = extractSection(new RegExp(`(?:Required\\s+(?:Qualifications|Skills)|Minimum\\s+(?:Qualifications|Requirements)|Key\\s+Qualifications|Qualifications(?:\\s+Required)?|Requirements|Technical\\s+Skills|Skills)\\s*(?:\\([^)]*\\))?\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
     const prefText = extractSection(new RegExp(`(?:Preferred\\s+(?:Qualifications|Skills)|Desired\\s+Skills|Nice\\s+to\\s+Have)\\s*(?:\\([^)]*\\))?\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
     const descOnlyText = extractSection(new RegExp(`(?:Position\\s+Summary|About\\s+the\\s+Role|Description|Scope\\s+of\\s+(?:the\\s+)?(?:project|work))\\s*:\\s*([\\s\\S]*?)${stopLookahead}`, 'i'));
 
@@ -2298,14 +2305,24 @@ Website: http://www.coolsofttech.com`;
     let safeReqSkills = [];
     let safePrefSkills = [];
 
-    if (respText || reqText || prefText) {
-      cleanSummaryText = scrubOutreachConfidential(descOnlyText || '', job);
-      safeResponsibilities = splitSentencesToBullets(respText, 12);
-      safeReqSkills = splitSentencesToBullets(reqText, 12);
-      safePrefSkills = splitSentencesToBullets(prefText, 8);
+    if (respText || reqText || prefText || descOnlyText) {
+      if (descOnlyText && !respText) {
+        const descBullets = splitSentencesToBullets(descOnlyText, 40);
+        if (descBullets.length > 2) {
+          cleanSummaryText = descBullets.slice(0, 2).join(' ');
+          safeResponsibilities = descBullets.slice(2);
+        } else {
+          cleanSummaryText = scrubOutreachConfidential(descOnlyText, job);
+        }
+      } else {
+        cleanSummaryText = scrubOutreachConfidential(descOnlyText || '', job);
+        if (respText) safeResponsibilities = splitSentencesToBullets(respText, 40);
+      }
+      if (reqText) safeReqSkills = splitSentencesToBullets(reqText, 40);
+      if (prefText) safePrefSkills = splitSentencesToBullets(prefText, 30);
     } else {
       const sourceBody = descOnlyText || sanitizedDesc;
-      const sentences = splitSentencesToBullets(sourceBody, 18);
+      const sentences = splitSentencesToBullets(sourceBody, 50);
       const sumBucket = [];
       sentences.forEach((s) => {
         const sl = s.toLowerCase();
@@ -2818,6 +2835,120 @@ ${plainSigPrefix}${finalSignatureText}`;
   // 9. PUBLIC API EXPORT
   // ==========================================
 
+  function parseLooseReqDate(val) {
+    if (!val) return null;
+    const s = String(val).trim();
+    if (!s || /^immediate$/i.test(s) || /^open$/i.test(s)) return null;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) {
+      const d = new Date(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10));
+      return isNaN(d.getTime()) ? null : d;
+    }
+    const sl = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+    if (sl) {
+      let yr = parseInt(sl[3], 10);
+      if (yr < 100) yr += 2000;
+      const d = new Date(yr, parseInt(sl[1], 10) - 1, parseInt(sl[2], 10));
+      return isNaN(d.getTime()) ? null : d;
+    }
+    const parsed = new Date(s);
+    return isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  function formatShortDeadlineLabel(val) {
+    const d = parseLooseReqDate(val);
+    if (!d) return val && String(val).length <= 10 ? String(val) : 'Open';
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const yy = String(d.getFullYear()).slice(-2);
+    return `${mm}/${dd}/${yy}`;
+  }
+
+  function extractReqTableFields(j) {
+    const job = j || {};
+    const desc = String(job.rawDescription || job.fullDescription || job.description || '');
+    let deadlineRaw = String(job.deadline || '').trim();
+    const dlMatch = desc.match(/\bSubmission\s*deadline\s*:?\s*([^\n\r<;]+)/i) || desc.match(/\bDeadline\s*:?\s*([^\n\r<;]+)/i);
+    if ((!deadlineRaw || /^immediate$/i.test(deadlineRaw)) && dlMatch && dlMatch[1]) {
+      deadlineRaw = dlMatch[1].split(/\b(?:Client|Interview|Description|Work|Note|Start|End)\b/i)[0].trim();
+    }
+    const deadline = formatShortDeadlineLabel(deadlineRaw) || 'Open';
+
+    const modeHint = `${job.workMode || ''} ${job.work_mode || ''} ${job.type || ''} ${desc.slice(0, 700)}`.toLowerCase();
+    let workMode = 'Onsite';
+    if (/\bhybrid\b/i.test(modeHint)) {
+      workMode = 'Hybrid';
+    } else if (/\b100%\s*remote\b|\bfully\s*remote\b|\bremote\b/i.test(job.workMode || job.work_mode || '') || (/\bremote\b/i.test(modeHint) && !/\bonsite\b|\bin-office\b/i.test(job.workMode || ''))) {
+      workMode = 'Remote';
+    } else if (/\bonsite\b|\bon-site\b|\bin-office\b|\bin\s*office\b/i.test(modeHint)) {
+      workMode = 'Onsite';
+    }
+
+    let location = String(job.location || '').trim();
+    if (!location || /^(?:tbd|n\/a|unknown)$/i.test(location)) {
+      const citySt = desc.match(/\b([A-Z][a-zA-Z\s]{2,18},\s*[A-Z]{2})\b/);
+      location = citySt ? citySt[1].trim() : (workMode === 'Remote' ? 'Remote (US)' : 'United States');
+    }
+
+    return { deadline, workMode, location };
+  }
+
+  /**
+   * Matches Universal Search's exact active US direct-client filter:
+   * excludes closed/expired/hold/bank, India roles, and InfoOrigin/4-digit duplicates.
+   */
+  function filterActiveDirectRequisitions(jobs) {
+    if (!Array.isArray(jobs)) return [];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const map = new Map();
+
+    jobs.forEach((j) => {
+      if (!j) return;
+      const status = String(j.status || 'Open').toLowerCase().trim();
+      if (['closed', 'expired', 'inactive', 'filled', 'cancelled', 'bank', 'banked', 'hold', 'on hold'].includes(status)) return;
+
+      const rawId = String(j.id || j.jobId || j.reqId || '').replace(/^J-/, '').trim();
+      if (!rawId) return;
+
+      const locStr = String(j.location || '').toLowerCase();
+      const srcStr = `${j.source || ''} ${j.originalSource || ''} ${j.client || ''} ${j.customer || ''} ${j.company || ''}`.toLowerCase();
+      const isIndia =
+        String(j.country || '').toLowerCase() === 'india' ||
+        j.countryId === '76415c4c-6968-454c-aabc-36c68a9b1f06' ||
+        /\b(india|pune|delhi|new delhi|noida|gurgaon|gurugram|hyderabad|bangalore|bengaluru|mumbai|chennai|kolkata|ahmedabad|gondia|nagpur|indore|jaipur|chandigarh)\b/i.test(locStr);
+      const isInfoOrigin =
+        srcStr.includes('infoorigin') ||
+        srcStr.includes('info origin') ||
+        srcStr.includes('staffingorigin') ||
+        rawId.length === 4;
+      if (isIndia || isInfoOrigin) return;
+
+      // Deadline check with Dec->Jan year-typo protection
+      const dl = parseLooseReqDate(j.deadline || j.submissionDeadline);
+      const postDate = parseLooseReqDate(j.post_date || j.postDate || j.createdAt);
+      if (dl) {
+        const dlNorm = new Date(dl);
+        dlNorm.setHours(0, 0, 0, 0);
+        if (postDate && (postDate.getTime() - dlNorm.getTime()) > 180 * 86400000) {
+          dlNorm.setFullYear(postDate.getFullYear() + 1);
+        }
+        if (today > dlNorm) return;
+      }
+
+      if (!map.has(rawId)) {
+        map.set(rawId, Object.assign({}, j, { id: rawId, reqId: rawId }));
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      const aNum = parseInt(String(a.id || a.reqId || '').replace(/\D+/g, ''), 10) || 0;
+      const bNum = parseInt(String(b.id || b.reqId || '').replace(/\D+/g, ''), 10) || 0;
+      if (bNum !== aNum) return bNum - aNum;
+      return (new Date(b.postDate || b.createdAt || 0).getTime()) - (new Date(a.postDate || a.createdAt || 0).getTime());
+    });
+  }
+
   return {
     ENGINE_VERSION,
     CONFIG_VERSION,
@@ -2839,6 +2970,8 @@ ${plainSigPrefix}${finalSignatureText}`;
     formatJobDescriptionForOutreach,
     buildUniversalOutreachEmail,
     convertOutreachTextToHtml,
+    filterActiveDirectRequisitions,
+    extractReqTableFields,
     normalizeJobDescription: JdRequirementParser.parseJobDescription.bind(JdRequirementParser),
     generateBooleanQueries,
     verifyAndClassifyResume: ResumeEvidenceExtractor.verifyAndClassify.bind(ResumeEvidenceExtractor),

@@ -125,7 +125,15 @@ document.addEventListener('DOMContentLoaded', () => {
   document.body.classList.add(`mode-${urlMode}`);
   if (urlMode === 'sidepanel' && openSidePanelBtn) openSidePanelBtn.style.display = 'none';
   if (urlMode === 'window' && openPopoutWindowBtn) openPopoutWindowBtn.style.display = 'none';
-  const jobSelect = document.getElementById('jobSelect');
+  const reqDropdownAnchor = document.getElementById('reqDropdownAnchor');
+  const reqPickerTrigger = document.getElementById('reqPickerTrigger');
+  const reqPickerSelectedLabel = document.getElementById('reqPickerSelectedLabel');
+  const reqActiveBadge = document.getElementById('reqActiveBadge');
+  const reqPopover = document.getElementById('reqPopover');
+  const reqSearchInput = document.getElementById('reqSearchInput');
+  const reqModePills = document.querySelectorAll('.req-mode-pill');
+  const reqTableBody = document.getElementById('reqTableBody');
+  let reqModeFilter = 'all';
   const refreshJobsBtn = document.getElementById('refreshJobsBtn');
   const jobMeta = document.getElementById('jobMeta');
   const metaLocation = document.getElementById('metaLocation');
@@ -275,13 +283,26 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // 2. Load Requisitions from SmartHire ATS
+  // 2. Load Open US Direct-Client Requisitions ONLY (matches Universal Search exactly)
+  function filterOpenDirectJobs(rawJobs) {
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.filterActiveDirectRequisitions === 'function') {
+      return window.SmartHireMatchingEngine.filterActiveDirectRequisitions(rawJobs);
+    }
+    return (Array.isArray(rawJobs) ? rawJobs : []).filter(j => {
+      if (!j) return false;
+      const st = String(j.status || 'Open').toLowerCase();
+      if (['closed', 'expired', 'inactive', 'filled', 'cancelled', 'bank', 'banked', 'hold', 'on hold'].includes(st)) return false;
+      const id = String(j.id || j.reqId || '').trim();
+      const src = `${j.source || ''} ${j.client || ''} ${j.company || ''}`.toLowerCase();
+      if (src.includes('infoorigin') || id.length === 4) return false;
+      return true;
+    });
+  }
+
   function loadRequisitions() {
-    if (window.SMARTHIRE_BUNDLED_JOBS && Array.isArray(window.SMARTHIRE_BUNDLED_JOBS) && window.SMARTHIRE_BUNDLED_JOBS.length > 0) {
-      jobsList = window.SMARTHIRE_BUNDLED_JOBS;
-      populateJobDropdown(jobsList);
-    } else {
-      jobSelect.innerHTML = '<option value="">Fetching live requisitions from ATS...</option>';
+    if (reqActiveBadge) reqActiveBadge.innerText = 'Syncing...';
+    if (reqPickerSelectedLabel && (!jobsList || jobsList.length === 0)) {
+      reqPickerSelectedLabel.innerText = 'Fetching open requisitions from ATS...';
     }
 
     try {
@@ -291,8 +312,8 @@ document.addEventListener('DOMContentLoaded', () => {
           return;
         }
         if (response && response.success && Array.isArray(response.jobs) && response.jobs.length > 0) {
-          jobsList = response.jobs;
-          populateJobDropdown(response.jobs);
+          jobsList = filterOpenDirectJobs(response.jobs);
+          populateJobDropdown(jobsList);
         } else if (!jobsList || jobsList.length === 0) {
           useFallbackJobs();
         }
@@ -303,48 +324,135 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function useFallbackJobs() {
-    jobsList = (window.SMARTHIRE_BUNDLED_JOBS && window.SMARTHIRE_BUNDLED_JOBS.length > 0)
+    const rawFallback = (window.SMARTHIRE_BUNDLED_JOBS && window.SMARTHIRE_BUNDLED_JOBS.length > 0)
       ? window.SMARTHIRE_BUNDLED_JOBS
-      : [
-          { id: '159287', title: 'Microsoft .NET Developer', location: 'Richmond, VA', skills: ['.NET Core', 'C#', 'SQL Server', 'Angular', 'Web API', 'Azure'] },
-          { id: '159023', title: 'Business Analyst', location: 'Columbia, SC', skills: ['SharePoint', 'MS Excel', 'Agile', 'Requirements Gathering', 'User Stories'] },
-          { id: '159281', title: 'Information Technology Administrator', location: 'Madison, WI', skills: ['Windows Server', 'SOC Analyst', 'Active Directory', 'Azure Security'] }
-        ];
+      : [];
+    jobsList = filterOpenDirectJobs(rawFallback);
     populateJobDropdown(jobsList);
   }
 
-  function populateJobDropdown(jobs) {
-    jobSelect.innerHTML = jobs.map(j => {
-      const id = j.id || j.reqId;
+  function getReqTableMeta(j) {
+    if (window.SmartHireMatchingEngine && typeof window.SmartHireMatchingEngine.extractReqTableFields === 'function') {
+      return window.SmartHireMatchingEngine.extractReqTableFields(j);
+    }
+    return {
+      deadline: j?.deadline || 'Open',
+      workMode: j?.workMode || 'Onsite',
+      location: j?.location || 'United States'
+    };
+  }
+
+  function renderReqTableRows() {
+    if (!reqTableBody) return;
+    const q = (reqSearchInput?.value || '').toLowerCase().trim();
+    const rows = jobsList.filter(j => {
+      const meta = getReqTableMeta(j);
+      if (reqModeFilter !== 'all' && meta.workMode !== reqModeFilter) return false;
+      if (!q) return true;
+      return (
+        String(j.id || j.reqId || '').toLowerCase().includes(q) ||
+        String(j.title || '').toLowerCase().includes(q) ||
+        String(meta.location || '').toLowerCase().includes(q)
+      );
+    });
+
+    if (reqActiveBadge) reqActiveBadge.innerText = `${jobsList.length} Open`;
+
+    if (rows.length === 0) {
+      reqTableBody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding:10px; color:#64748B;">No open requisitions match your filter.</td></tr>';
+      return;
+    }
+
+    const selId = selectedJob ? String(selectedJob.id || selectedJob.reqId) : '';
+    reqTableBody.innerHTML = rows.map(j => {
+      const id = String(j.id || j.reqId);
       const title = j.title || j.positionTitle || 'Requisition';
-      const loc = j.location || (j.city ? `${j.city}, ${j.state || ''}` : 'Remote');
-      return `<option value="${id}">#${id} · ${title} (${loc})</option>`;
+      const meta = getReqTableMeta(j);
+      const modeCls = meta.workMode === 'Remote' ? 'req-mode-remote' : (meta.workMode === 'Hybrid' ? 'req-mode-hybrid' : 'req-mode-onsite');
+      const isSel = id === selId;
+      return `
+        <tr data-req-id="${escapeSimpleHtml(id)}" class="${isSel ? 'selected' : ''}">
+          <td style="font-weight:700; color:#1D4ED8;">#${escapeSimpleHtml(id)}</td>
+          <td title="${escapeSimpleHtml(title)}" style="font-weight:600;">${escapeSimpleHtml(title)}</td>
+          <td title="${escapeSimpleHtml(meta.location)}" style="color:#475569;">${escapeSimpleHtml(meta.location)}</td>
+          <td style="text-align:center;"><span class="req-mode-tag ${modeCls}">${escapeSimpleHtml(meta.workMode)}</span></td>
+          <td style="color:#334155;">${escapeSimpleHtml(meta.deadline)}</td>
+        </tr>
+      `;
     }).join('');
+
+    reqTableBody.querySelectorAll('tr[data-req-id]').forEach(tr => {
+      tr.addEventListener('click', () => {
+        const reqId = tr.getAttribute('data-req-id');
+        const found = jobsList.find(j => String(j.id || j.reqId) === String(reqId));
+        if (found) {
+          chrome.storage.local.set({ selected_req_id: reqId });
+          handleJobSelected(found);
+          closeReqPopover();
+        }
+      });
+    });
+  }
+
+  function closeReqPopover() {
+    if (reqPopover) reqPopover.style.display = 'none';
+    if (reqPickerTrigger) reqPickerTrigger.classList.remove('open');
+  }
+
+  if (reqPickerTrigger) {
+    reqPickerTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const opening = reqPopover.style.display === 'none' || !reqPopover.style.display;
+      if (opening) {
+        renderReqTableRows();
+        reqPopover.style.display = 'block';
+        reqPickerTrigger.classList.add('open');
+        setTimeout(() => reqSearchInput?.focus(), 20);
+      } else {
+        closeReqPopover();
+      }
+    });
+  }
+
+  if (reqSearchInput) {
+    reqSearchInput.addEventListener('input', () => renderReqTableRows());
+  }
+
+  reqModePills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      reqModePills.forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      reqModeFilter = pill.getAttribute('data-mode') || 'all';
+      renderReqTableRows();
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (reqDropdownAnchor && !reqDropdownAnchor.contains(e.target)) {
+      closeReqPopover();
+    }
+  });
+
+  function populateJobDropdown(jobs) {
+    if (reqActiveBadge) reqActiveBadge.innerText = `${jobs.length} Open`;
 
     chrome.storage.local.get(['selected_req_id'], (result) => {
       if (result.selected_req_id) {
         const found = jobs.find(j => String(j.id || j.reqId) === String(result.selected_req_id));
         if (found) {
-          jobSelect.value = result.selected_req_id;
           handleJobSelected(found);
+          renderReqTableRows();
           return;
         }
       }
       if (jobs.length > 0) {
-        jobSelect.value = jobs[0].id || jobs[0].reqId;
         handleJobSelected(jobs[0]);
+      } else if (reqPickerSelectedLabel) {
+        reqPickerSelectedLabel.innerText = 'No open requisitions found';
       }
+      renderReqTableRows();
     });
   }
-
-  jobSelect.addEventListener('change', () => {
-    const reqId = jobSelect.value;
-    const found = jobsList.find(j => String(j.id || j.reqId) === String(reqId));
-    if (found) {
-      chrome.storage.local.set({ selected_req_id: reqId });
-      handleJobSelected(found);
-    }
-  });
 
   refreshJobsBtn.addEventListener('click', () => {
     loadRequisitions();
@@ -352,6 +460,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function handleJobSelected(job) {
     selectedJob = job;
+    if (reqPickerSelectedLabel && job) {
+      const id = job.id || job.reqId;
+      const meta = getReqTableMeta(job);
+      reqPickerSelectedLabel.innerText = `#${id} · ${job.title || 'Requisition'} (${meta.location})`;
+      reqPickerSelectedLabel.title = `#${id} · ${job.title || ''} (${meta.location} · ${meta.workMode} · Due ${meta.deadline})`;
+    }
     if (window.SmartHireMatchingEngine && window.SmartHireMatchingEngine.sessionCache) {
       if (typeof window.SmartHireMatchingEngine.sessionCache.clearForNewSession === 'function') {
         window.SmartHireMatchingEngine.sessionCache.clearForNewSession();

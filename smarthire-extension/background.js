@@ -456,16 +456,31 @@ function mergeCandidateWithFallback(fullCand, fallback) {
     merged.skills = [...fullSkills, ...fbSkills.filter(s => !seen.has(String(s).toLowerCase()))].slice(0, 25);
   }
 
+  const sanitizeFallbackSnippet = (txt) => String(txt || '')
+    .split(/\r?\n/)
+    .filter(line => {
+      const l = line.trim().toLowerCase();
+      if (!l) return false;
+      if (/^keyword\s*:\s*\(/i.test(l)) return false;
+      if (/^messaging\s*\d*$/i.test(l)) return false;
+      if (/remaining\s+views|apply\s+filters|set as defaults|save this search|enhance with ai/i.test(l)) return false;
+      if (/hi\s+[a-z]+[.,!]?\s+(?:hope you are doing well[.,!]?\s*)?i recently applied/i.test(l)) return false;
+      if (/i recently applied for (?:a|the)\b/i.test(l)) return false;
+      return true;
+    })
+    .join('\n')
+    .trim();
+
   const fullResume = String(fullCand.resumeText || '').trim();
-  const fbResume = String(fallback.resumeText || fallback.summary || '').trim();
+  const fbResume = sanitizeFallbackSnippet(fallback.resumeText || fallback.summary || '');
   if (fullResume.length < fbResume.length) {
     merged.resumeText = fbResume;
     merged.summary = fbResume.slice(0, 5000);
     merged.extractedLength = fbResume.length;
     merged.extractionStatus = fbResume.length >= 800 ? 'FULL_RESUME_EXTRACTED' : 'PARTIAL_RESUME_EXTRACTED';
     merged.isProvisional = fbResume.length < 800;
-  } else if (fullResume.length > 0 && fbResume.length > 0 && !fullResume.includes(fbResume.slice(0, 40))) {
-    // Combine concise card highlights (skills, work auth, preferred title) with full profile text for complete AI context
+  } else if (fullResume.length > 0 && fullResume.length < 400 && fbResume.length > 0 && !fullResume.includes(fbResume.slice(0, 40))) {
+    // Only append clean card highlights when profile detail text itself is sparse (< 400 chars)
     const combined = `${fullResume}\n\n${fbResume}`;
     merged.resumeText = combined;
     merged.summary = combined.slice(0, 5000);

@@ -63,15 +63,48 @@
 
     <!-- Main Content Area -->
     <main class="main-body">
-      <!-- Requisition & JD Selection Box -->
-      <section class="section-card">
+      <!-- Requisition & JD Selection Box (Universal Search Active Table Popover) -->
+      <section class="section-card req-picker-card">
         <div class="section-header">
-          <label class="section-label" for="jobSelect">Target ATS Requisition</label>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <label class="section-label">Target ATS Requisition</label>
+            <span class="req-active-badge" id="reqActiveBadge">Loading...</span>
+          </div>
           <span class="refresh-link" id="refreshJobsBtn">Refresh Jobs</span>
         </div>
-        <select id="jobSelect" class="form-control">
-          <option value="">Fetching live requisitions from ATS...</option>
-        </select>
+        <div class="req-dropdown-anchor" id="reqDropdownAnchor">
+          <button type="button" id="reqPickerTrigger" class="req-picker-trigger">
+            <span id="reqPickerSelectedLabel" class="req-picker-label">Fetching open requisitions from ATS...</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <div id="reqPopover" class="req-popover" style="display:none;">
+            <div class="req-popover-toolbar">
+              <input type="text" id="reqSearchInput" class="req-search-input" placeholder="Filter Req #, title, location..." />
+              <div class="req-mode-pills" id="reqModePills">
+                <button type="button" class="req-mode-pill active" data-mode="all">All</button>
+                <button type="button" class="req-mode-pill" data-mode="Remote">Remote</button>
+                <button type="button" class="req-mode-pill" data-mode="Hybrid">Hybrid</button>
+                <button type="button" class="req-mode-pill" data-mode="Onsite">Onsite</button>
+              </div>
+            </div>
+            <div class="req-table-scroll">
+              <table class="req-excel-table">
+                <thead>
+                  <tr>
+                    <th style="width:54px;">Req #</th>
+                    <th>Role / Position Title</th>
+                    <th style="width:94px;">Location</th>
+                    <th style="width:50px; text-align:center;">Mode</th>
+                    <th style="width:54px;">Due</th>
+                  </tr>
+                </thead>
+                <tbody id="reqTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
         <div id="jobMeta" class="job-meta-row" style="display:none;">
           <span class="meta-item" id="metaLocation">Location: —</span>
           <span class="meta-item" id="metaSkills">Skills: —</span>
@@ -430,7 +463,7 @@
     <!-- Footer -->
     <footer class="app-footer">
       <span>SmartHire ATS · Connected to <a href="https://smarthireus.com" target="_blank" class="footer-link">smarthireus.com</a></span>
-      <span id="versionText">v4.9 Live</span>
+      <span id="versionText">v5.0 Live</span>
     </footer>
   </div>
 

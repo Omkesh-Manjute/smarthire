@@ -309,6 +309,12 @@
       .replace(/Message\s+Email|Phone\s+Number|Candidate\s+Activity|Employer\s+Activity|Profile\s+Source/gi, ' ')
       .replace(/Dice\s+Profile\s+Last\s+Updated|Resume\s+Last\s+Updated|Last\s+Active|Last\s+Viewed/gi, ' ')
       .replace(/Likely\s+to\s+Switch|Most\s+Likely|Unlikely|View\s+all\s+skills|Report\s+profile/gi, ' ')
+      .replace(/Keyword\s*:\s*\([^\n\r]*\)(?:\s*(?:AND|OR)\s*[^\n\r]*)*/gi, ' ')
+      .replace(/Remaining\s+Views\s*:\s*\d+(?:\s*\/\s*\d+)?/gi, ' ')
+      .replace(/Criteria\s+\d+\s+Set as Defaults\s+Clear/gi, ' ')
+      .replace(/Apply\s+Filters|Save\s+this\s+search|Enhance\s+with\s+AI/gi, ' ')
+      .replace(/Hi\s+[A-Z][a-z]+[.,!]?\s+(?:Hope\s+you\s+are\s+doing\s+well[.,!]?\s*)?I\s+recently\s+applied[^\n\r]*/gi, ' ')
+      .replace(/I\s+recently\s+applied\s+for\s+(?:a|the)\s+[^\n\r]*/gi, ' ')
       .replace(/(?:Updated|Active|Last active|Last Viewed)\s+[^·\n\r|]+/gi, '')
       .replace(/\b(US)(Likely|Unlikely|Most)/g, '$1')
       .replace(/\b(Citizen)(Contact|Message|Email)/g, '$1')
@@ -323,6 +329,9 @@
       if (lower.includes('requestanimationframe') || lower.includes('$rt=') || lower.includes('__next_f') || lower.includes('performance.now') || lower.includes('googletagmanager') || lower.includes('datalayer')) return false;
       if (/^(?:back|contact|send|add|export|view|save|actions|next|previous|print|share|download|close|cancel|submit|edit|delete|more|filter|sort|search|login|sign in)$/i.test(lower)) return false;
       if (/^(?:invite to apply|message|email|phone number|candidate activity|employer activity|profile source|work preferences|highlights|likely to switch|most likely|unlikely|view all skills|dice profile)$/i.test(lower)) return false;
+      if (/^keyword\s*:\s*\(/i.test(lower)) return false;
+      if (/^messaging\s*\d*$/i.test(lower)) return false;
+      if (/remaining\s+views|apply\s+filters|set as defaults|i recently applied for/i.test(lower)) return false;
       return true;
     });
 
@@ -955,6 +964,9 @@
       const card = cardElements[index];
       try {
         const cardText = getCleanVisibleText(card);
+        if (/remaining\s+views\s*:|keyword\s*:\s*\(\s*"|apply\s+filters\s*$/i.test(cardText) && cardText.length > 1500) {
+          continue;
+        }
 
         // Candidate Name
         const nameEl = card.querySelector('[data-cy="candidate-name"], [data-cy="search-result-candidate-name"], a[href*="/profile/"], a[data-cy*="name"], h3, h4, h5, [class*="candidate-name"], [class*="name"]');
