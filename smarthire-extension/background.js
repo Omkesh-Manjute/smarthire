@@ -461,7 +461,7 @@ function mergeCandidateWithFallback(fullCand, fallback) {
     .filter(line => {
       const l = line.trim().toLowerCase();
       if (!l) return false;
-      if (/^keyword\s*:\s*\(/i.test(l)) return false;
+      if (/^keyword\s*:\s*(?:["'(]|[^\n\r]*\b(?:AND|OR|NOT)\b)/i.test(l)) return false;
       if (/^messaging\s*\d*$/i.test(l)) return false;
       if (/remaining\s+views|apply\s+filters|set as defaults|save this search|enhance with ai/i.test(l)) return false;
       if (/hi\s+[a-z]+[.,!]?\s+(?:hope you are doing well[.,!]?\s*)?i recently applied/i.test(l)) return false;

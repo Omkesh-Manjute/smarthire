@@ -153,7 +153,8 @@
         .replace(/\b(?:Next\s+candidate|Previous\s+candidate)\b/gi, '')
         .replace(/\b(?:Actions|Print|Share|Report\s+profile|Skills\s+matching)\b/gi, '')
         .replace(/\b(?:Overview\s+Profile\s+Resume\s+Activity\s+Notes)\b/gi, '')
-        .replace(/\b(?:Need\s+Help\?|Post\s+a\s+Job|Create\s+Campaign|Clear\s+All|Undo|Update)\b/gi, '');
+        .replace(/\b(?:Need\s+Help\?|Post\s+a\s+Job|Create\s+Campaign|Clear\s+All|Undo|Update)\b/gi, '')
+        .replace(/\bkeyword\s*:\s*(?:["'(]|[^\n\r]*\b(?:AND|OR|NOT)\b)[^\n\r]*/gi, '');
 
       // 3. Remove isolated noise lines
       const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -164,7 +165,7 @@
         if (/search\s+filter/i.test(lower)) return false;
         if (/filter\s+by/i.test(lower)) return false;
         if (/degree\/major/i.test(lower)) return false;
-        if (/^keyword\s*:\s*\(/i.test(lower)) return false;
+        if (/^keyword\s*:\s*(?:["'(]|[^\n\r]*\b(?:AND|OR|NOT)\b)/i.test(lower)) return false;
         if (/^messaging\s*\d*$/i.test(lower)) return false;
         if (/remaining\s+views|apply\s+filters|set as defaults|save this search|enhance with ai/i.test(lower)) return false;
         if (/hi\s+[a-z]+[.,!]?\s+(?:hope you are doing well[.,!]?\s*)?i recently applied/i.test(lower)) return false;
@@ -193,7 +194,7 @@
         const segLower = seg.toLowerCase();
         if (/^(?:candidate|profile|updated|viewed|contact|select a card|sms opt-in|open in)/i.test(segLower)) continue;
         if (/(?:expand|collapse)\s+search\s+filter|search\s+filter|filter\s+by|degree\/major/i.test(segLower)) continue;
-        if (/^keyword\s*:\s*\(/i.test(segLower) || /remaining\s+views|apply\s+filters|save this search/i.test(segLower)) continue;
+        if (/\bkeyword\s*:\s*(?:["'(]|[^\n\r]*\b(?:AND|OR|NOT)\b)/i.test(segLower) || /remaining\s+views|apply\s+filters|save this search/i.test(segLower)) continue;
         if (/hi\s+[a-z]+[.,!]?\s+(?:hope you are doing well[.,!]?\s*)?i recently applied/i.test(segLower) || /i recently applied for (?:a|the)\b/i.test(segLower)) continue;
 
         for (const kw of matchKeywords) {
