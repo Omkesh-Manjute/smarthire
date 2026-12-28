@@ -204,7 +204,7 @@ function JobsModule({
     }
   }
 
-  const openJobs = safeJobs.filter(j => j && (j.status === 'Active' || j.status === 'Posted')).length
+  const openJobs = safeJobs.filter(j => j && ['open', 'active', 'posted'].includes(String(j.status || '').toLowerCase().trim())).length
 
   const getJobCandidateCount = (jobId) => {
     const cleanJId = String(jobId || '').replace('J-', '').trim()

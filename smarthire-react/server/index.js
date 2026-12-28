@@ -6022,8 +6022,17 @@ export function isJobExpired(job) {
   const s = String(job.status || '').toLowerCase().trim();
   if (['closed', 'expired', 'inactive', 'filled', 'cancelled', 'bank', 'banked', 'hold', 'on hold'].includes(s)) return true;
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
+  const today = new Date(
+    parseInt(parts.find(p => p.type === 'year')?.value || '2026', 10),
+    parseInt(parts.find(p => p.type === 'month')?.value || '1', 10) - 1,
+    parseInt(parts.find(p => p.type === 'day')?.value || '1', 10)
+  );
 
   const deadlineDate = extractJobDeadlineDate(job);
   if (deadlineDate) {
@@ -13842,15 +13851,26 @@ function evaluateCandidateJobMatch(candidate, job) {
   const candSkills = (Array.isArray(candidate.skills) ? candidate.skills : String(candidate.skills || '').split(','))
     .map(s => String(s).trim().toLowerCase())
     .filter(Boolean);
-  const candText = `${candTitle} ${candSkills.join(' ')} ${(candidate.resumeText || '').slice(0, 4000)}`.toLowerCase();
+  const fullResumeText = SmartHireMatchingEngine.buildSmartResumeSnippet(candidate.resumeText || '', 16000);
+  const candText = `${candTitle} ${candSkills.join(' ')} ${fullResumeText}`.toLowerCase();
 
   const jobTitle = (job.title || '').toLowerCase();
   const rawJobSkills = job.skills || [];
   const reqSkills = normalizeSkillsArray(rawJobSkills);
   const prefSkills = normalizeSkillsArray(job.preferredSkills || []);
+  const fullJobDesc = String(job.fullDescription || job.rawDescription || job.description || '');
 
-  const candDomain = classifyTechnicalDomain(candTitle, candSkills, (candidate.resumeText || '').slice(0, 2000));
-  const jobDomain = classifyTechnicalDomain(jobTitle, reqSkills, job.description);
+  const candDomain = classifyTechnicalDomain(candTitle, candSkills, fullResumeText.slice(0, 4000));
+  const jobDomain = classifyTechnicalDomain(jobTitle, reqSkills, fullJobDesc);
+
+  // Canonical Certification Matching (full JD & full resume with Education/Certifications tail preserved)
+  const certEval = SmartHireMatchingEngine.evaluateCertificationMatch({
+    ...candidate,
+    resumeText: fullResumeText
+  }, {
+    ...job,
+    description: fullJobDesc
+  });
 
   // Strict domain alignment with cross-domain compatibility
   const isExactDomainMatch = candDomain === jobDomain;
@@ -13866,11 +13886,22 @@ function evaluateCandidateJobMatch(candidate, job) {
   // Tier 2: Required Skills Match (Must-Have) (0 to 35 pts)
   const matchingRequiredSkills = [];
   const missingRequiredSkills = []; // "Required Skills Not Matched"
+  const matchedReqCertLower = new Set(certEval.matchedRequired.map(c => c.toLowerCase()));
+  const missingReqCertLower = new Set(certEval.missingRequired.map(c => c.toLowerCase()));
 
   if (reqSkills.length > 0) {
     reqSkills.forEach(reqSkill => {
       const rLower = reqSkill.toLowerCase().trim();
-      const has = candSkills.some(cs => cs.includes(rLower) || rLower.includes(cs)) || candText.includes(rLower);
+      const skillCertHits = SmartHireMatchingEngine.extractCertificationsFromText(reqSkill);
+      let has = false;
+      if (skillCertHits.length > 0) {
+        has = skillCertHits.some(sc => {
+          const hit = certEval.candidateCertsFound.find(cc => cc.id === sc.id && cc.status === 'active');
+          return Boolean(hit);
+        });
+      } else {
+        has = candSkills.some(cs => cs.includes(rLower) || rLower.includes(cs)) || candText.includes(rLower);
+      }
       if (has) matchingRequiredSkills.push(reqSkill);
       else missingRequiredSkills.push(reqSkill);
     });
@@ -13882,7 +13913,19 @@ function evaluateCandidateJobMatch(candidate, job) {
     });
   }
 
-  const reqDenom = reqSkills.length > 0 ? reqSkills.length : 5;
+  // Ensure JD-extracted mandatory certifications appear explicitly in required/missing lists
+  const hasLabelAlready = (arr, label) => {
+    const base = label.toLowerCase().replace(/\s+or\s+higher$/i, '').trim();
+    return arr.some(x => x.toLowerCase().includes(base));
+  };
+  certEval.matchedRequired.forEach(certLabel => {
+    if (!hasLabelAlready(matchingRequiredSkills, certLabel)) matchingRequiredSkills.push(`${certLabel} Certification`);
+  });
+  certEval.missingRequired.forEach(certLabel => {
+    if (!hasLabelAlready(missingRequiredSkills, certLabel)) missingRequiredSkills.push(`${certLabel} Certification`);
+  });
+
+  const reqDenom = reqSkills.length > 0 ? Math.max(reqSkills.length, matchingRequiredSkills.length + missingRequiredSkills.length) : 5;
   const reqMatchRatio = matchingRequiredSkills.length / Math.max(1, reqDenom);
   const tier2Pts = Math.round(reqMatchRatio * 35);
 
@@ -13898,9 +13941,15 @@ function evaluateCandidateJobMatch(candidate, job) {
       else missingPreferredSkills.push(pSkill);
     });
   }
-  const prefDenom = prefSkills.length > 0 ? prefSkills.length : 1;
-  const prefRatio = prefSkills.length > 0 ? (matchingPreferredSkills.length / prefDenom) : 0;
-  const tier3Pts = prefSkills.length > 0 ? Math.round(prefRatio * 10) : (matchingRequiredSkills.length >= 3 ? 5 : 0);
+  certEval.matchedPreferred.forEach(certLabel => {
+    if (!hasLabelAlready(matchingPreferredSkills, certLabel)) matchingPreferredSkills.push(`${certLabel} Certification`);
+  });
+  certEval.missingPreferred.forEach(certLabel => {
+    if (!hasLabelAlready(missingPreferredSkills, certLabel)) missingPreferredSkills.push(`${certLabel} Certification`);
+  });
+  const prefDenom = matchingPreferredSkills.length + missingPreferredSkills.length || 1;
+  const prefRatio = (matchingPreferredSkills.length + missingPreferredSkills.length) > 0 ? (matchingPreferredSkills.length / prefDenom) : 0;
+  const tier3Pts = (matchingPreferredSkills.length + missingPreferredSkills.length) > 0 ? Math.round(prefRatio * 10) : (matchingRequiredSkills.length >= 3 ? 5 : 0);
 
   // Tier 4: State & Location Fit (0 to 10 pts)
   const locFit = evaluateCandidateLocationFit(candidate, job);
@@ -13911,7 +13960,7 @@ function evaluateCandidateJobMatch(candidate, job) {
   if (locFit.status === 'confirmed_local') {
     tier4Pts = 10;
     stateMatchStatus = 'in_state';
-    stateMatchLabel = locFit.label || '📍 In-State / Local Match';
+    stateMatchLabel = locFit.label || 'In-State / Local Match';
   } else if (locFit.status === 'relocation_needed') {
     tier4Pts = locFit.needsLocal ? 0 : 4;
     stateMatchStatus = 'relocation_needed';
@@ -13926,12 +13975,15 @@ function evaluateCandidateJobMatch(candidate, job) {
   const expEval = evaluateExperienceFit(candidate.experience, job.experience);
   const tier5Pts = expEval.pts;
 
-  // Bonus Points: Public Sector & Governance (0 to 10 pts)
+  // Bonus Points: Public Sector, Governance & Verified Required Certifications (0 to 10 pts)
   let bonusPts = 0;
   if (candText.includes('state of') || candText.includes('department of') || candText.includes('county') || candText.includes('government') || candText.includes('health and human')) {
-    bonusPts += 7;
+    bonusPts += 5;
   }
   if (candText.includes('agile') || candText.includes('scrum') || candText.includes('jira')) {
+    bonusPts += 2;
+  }
+  if (certEval.matchedRequired.length > 0) {
     bonusPts += 3;
   }
 
@@ -13943,13 +13995,19 @@ function evaluateCandidateJobMatch(candidate, job) {
   }
 
   // Strict required skills ceiling: If more required skills are missing than matched, cap at 50%
-  if (reqSkills.length >= 3 && reqMatchRatio < 0.4) {
+  if (reqDenom >= 3 && reqMatchRatio < 0.4) {
     totalScore = Math.min(50, totalScore);
   }
 
   // Strict local requirement ceiling: If job requires local and candidate is non-local, cap at 62%
   if (locFit.needsLocal && locFit.isLocal === false) {
     totalScore = Math.min(62, totalScore);
+  }
+
+  // Strict mandatory certification ceiling: Missing a required cert cannot show as STRONG FIT (80%+)
+  const hasMissingMandatoryCert = certEval.missingRequired.length > 0;
+  if (hasMissingMandatoryCert) {
+    totalScore = Math.min(76, totalScore);
   }
 
   const finalScore = Math.min(99, Math.max(25, totalScore));
@@ -13962,6 +14020,7 @@ function evaluateCandidateJobMatch(candidate, job) {
     missingRequiredSkills,
     matchingPreferredSkills,
     missingPreferredSkills,
+    certificationMatch: certEval,
     candDomain,
     jobDomain,
     isDomainMatch,
@@ -13975,8 +14034,9 @@ function evaluateCandidateJobMatch(candidate, job) {
     expMatchLabel: expEval.label,
     locationFit: locFit,
     isLocal: locFit.isLocal,
-    isHighFit: finalScore >= 72,
-    hasMissingRequiredSkills: missingRequiredSkills.length > 0
+    isHighFit: finalScore >= 72 && !hasMissingMandatoryCert,
+    hasMissingRequiredSkills: missingRequiredSkills.length > 0,
+    hasMissingMandatoryCert
   };
 }
 
@@ -14077,12 +14137,13 @@ app.post('/api/candidates/live-ai-match', async (req, res) => {
       try {
         const systemPrompt = `You are SmartHire's Senior Technical Recruiting AI & Match Evaluator.
 Analyze the candidate's resume and qualifications against the requisition.
-Evaluate strictly across 5 dimensions:
+Evaluate strictly across 6 dimensions:
 1. Title & Domain Alignment (Does candidate role match job domain?)
-2. Required Skills Match (Must-have skills from job)
+2. Required Skills Match (Must-have skills from FULL job description)
 3. Missing Required Skills (What required skills are NOT mentioned in resume?)
 4. Experience & Seniority Fit (Years of experience vs job requirements)
 5. State & Location Fit
+6. Certifications & Licenses (Check required vs preferred certifications strictly; NEVER substitute an unrelated cert like ITIL for PMP!)
 
 You must respond in valid JSON format only:
 {
@@ -14101,14 +14162,17 @@ You must respond in valid JSON format only:
   ]
 }`;
 
-        const resumeSnippet = (effectiveCandidate.resumeText || '').slice(0, 3000);
+        const resumeSnippet = SmartHireMatchingEngine.buildSmartResumeSnippet(effectiveCandidate.resumeText || '', 10000);
+        const fullJdText = String(job.fullDescription || job.rawDescription || job.description || '').slice(0, 8000);
+        const certSummary = ruleMatch.certificationMatch || { required: [], preferred: [], matchedRequired: [], missingRequired: [], inProgressRequired: [], expiredRequired: [], matchedPreferred: [], candidateCertsFound: [] };
         const userPrompt = `CANDIDATE:
 Name: ${effectiveCandidate.name}
 Role: ${effectiveCandidate.role}
 Experience: ${effectiveCandidate.experience}
 Location: ${effectiveCandidate.location}
 Skills: ${(Array.isArray(effectiveCandidate.skills) ? effectiveCandidate.skills.join(', ') : effectiveCandidate.skills)}
-Resume Snippet:
+Verified Certifications Found in Resume: ${(certSummary.candidateCertsFound || []).map(c => `${c.shortLabel} (${c.status})`).join(', ') || 'None detected'}
+Resume Text (head + Education/Certifications tail preserved):
 ${resumeSnippet}
 
 TARGET REQUISITION:
@@ -14117,9 +14181,12 @@ Title: ${job.title}
 Client: ${job.client || 'Enterprise Client'}
 Required Skills: ${(Array.isArray(job.skills) ? job.skills.join(', ') : job.skills)}
 Preferred Skills: ${(Array.isArray(job.preferredSkills) ? job.preferredSkills.join(', ') : 'None specified')}
+Mandatory Certifications Detected in JD: ${certSummary.required.join(', ') || 'None specified'}
+Preferred Certifications Detected in JD: ${certSummary.preferred.join(', ') || 'None specified'}
+Pre-Verified Cert Status -> Matched Mandatory: ${certSummary.matchedRequired.join(', ') || 'None'} | Missing Mandatory: ${certSummary.missingRequired.join(', ') || 'None'} | In-Progress: ${certSummary.inProgressRequired.join(', ') || 'None'} | Expired: ${certSummary.expiredRequired.join(', ') || 'None'} | Matched Preferred: ${certSummary.matchedPreferred.join(', ') || 'None'}
 Location: ${job.location || 'Remote'}
-Job Description Snippet:
-${(job.description || '').slice(0, 1500)}`;
+Full Job Description:
+${fullJdText}`;
 
         const rawAi = await callGroqAI(systemPrompt, userPrompt, true);
         if (rawAi) {
@@ -14134,40 +14201,73 @@ ${(job.description || '').slice(0, 1500)}`;
       }
     }
 
-    // 5. Synthesize Final Match Output
-    const finalScore = llmMatch?.matchScore ? Math.round((llmMatch.matchScore * 0.6) + (ruleMatch.matchScore * 0.4)) : ruleMatch.matchScore;
-    const finalVerdict = llmMatch?.aiVerdict || (finalScore >= 80 ? 'STRONG FIT' : (finalScore >= 65 ? 'GOOD POTENTIAL WITH MINOR GAPS' : 'LOW FIT - ROLE MISMATCH'));
-    const finalSummary = llmMatch?.aiSummary || `Candidate has ${ruleMatch.matchingSkills.length} matching skills and ${ruleMatch.missingSkills.length} missing required skills. Calculated fit is ${finalScore}% based on 5-tier evaluation.`;
+    // 5. Synthesize Final Match Output (enforce mandatory certification ceiling!)
+    const certMatch = ruleMatch.certificationMatch || {
+      required: [], preferred: [], matchedRequired: [], missingRequired: [],
+      inProgressRequired: [], expiredRequired: [], matchedPreferred: [], missingPreferred: [], candidateCertsFound: []
+    };
+    const rawBlendedScore = llmMatch?.matchScore ? Math.round((llmMatch.matchScore * 0.6) + (ruleMatch.matchScore * 0.4)) : ruleMatch.matchScore;
+    const finalScore = certMatch.missingRequired.length > 0 ? Math.min(76, rawBlendedScore) : rawBlendedScore;
+    const rawVerdict = llmMatch?.aiVerdict || (finalScore >= 80 ? 'STRONG FIT' : (finalScore >= 65 ? 'GOOD POTENTIAL WITH MINOR GAPS' : 'LOW FIT - ROLE MISMATCH'));
+    const finalVerdict = (certMatch.missingRequired.length > 0 && /strong\s+fit/i.test(rawVerdict))
+      ? 'GOOD POTENTIAL — MISSING MANDATORY CERT'
+      : rawVerdict;
+    const finalSummary = llmMatch?.aiSummary || `Candidate has ${ruleMatch.matchingSkills.length} matching skills and ${ruleMatch.missingSkills.length} missing required skills. Calculated fit is ${finalScore}% based on 6-dimension evaluation.`;
+
+    const mergedRiskFactors = [...(llmMatch?.riskFactors || (ruleMatch.missingSkills.length > 0 ? [
+      `Missing required skills: ${ruleMatch.missingSkills.slice(0, 3).join(', ')}`,
+      ruleMatch.stateMatchStatus === 'relocation_needed' ? 'Candidate is out of state for this position' : 'Confirm recent hands-on version experience'
+    ] : ['Zero critical blockers detected']))];
+    if (certMatch.missingRequired.length > 0) {
+      const msg = `Missing mandatory certification(s): ${certMatch.missingRequired.join(', ')}`;
+      if (!mergedRiskFactors.some(r => /certif/i.test(r) && certMatch.missingRequired.some(mc => r.toLowerCase().includes(mc.toLowerCase().replace(/\s+or\s+higher$/i, ''))))) {
+        mergedRiskFactors.unshift(msg);
+      }
+    }
+    if (certMatch.inProgressRequired.length > 0) {
+      mergedRiskFactors.unshift(`Mandatory certification in progress (verify completion date): ${certMatch.inProgressRequired.join(', ')}`);
+    }
+    if (certMatch.expiredRequired.length > 0) {
+      mergedRiskFactors.unshift(`Mandatory certification appears expired (verify renewal): ${certMatch.expiredRequired.join(', ')}`);
+    }
+
+    const mergedStrengths = [...(llmMatch?.keyStrengths || [
+      `${effectiveCandidate.experience || '8+ Years'} recorded industry experience`,
+      `Direct proficiency in ${ruleMatch.matchingSkills.slice(0, 3).join(', ') || 'core enterprise stack'}`,
+      `${ruleMatch.titleMatchLabel || 'Aligned technical capability'}`
+    ])];
+    if (certMatch.matchedRequired.length > 0 && !mergedStrengths.some(s => /certif/i.test(s))) {
+      mergedStrengths.push(`Verified mandatory certification(s): ${certMatch.matchedRequired.join(', ')}`);
+    }
 
     const responseMatch = {
       matchScore: finalScore,
       aiVerdict: finalVerdict,
       aiSummary: finalSummary,
       matchingRequiredSkills: llmMatch?.matchingRequiredSkills || ruleMatch.matchingRequiredSkills || ruleMatch.matchingSkills,
-      missingRequiredSkills: llmMatch?.missingRequiredSkills || ruleMatch.missingRequiredSkills || ruleMatch.missingSkills,
+      missingRequiredSkills: Array.from(new Set([
+        ...(llmMatch?.missingRequiredSkills || ruleMatch.missingRequiredSkills || ruleMatch.missingSkills),
+        ...certMatch.missingRequired.map(c => `${c} Certification`)
+      ])),
       matchingPreferredSkills: llmMatch?.matchingPreferredSkills || ruleMatch.matchingPreferredSkills || [],
+      certificationMatch: certMatch,
+      matchedCertifications: [...certMatch.matchedRequired, ...certMatch.matchedPreferred],
+      missingCertifications: certMatch.missingRequired,
       titleMatchStatus: ruleMatch.titleMatchStatus,
       titleMatchLabel: ruleMatch.titleMatchLabel,
       stateMatchStatus: ruleMatch.stateMatchStatus,
       stateMatchLabel: ruleMatch.stateMatchLabel,
       expMatchStatus: ruleMatch.expMatchStatus,
       expMatchLabel: ruleMatch.expMatchLabel,
-      keyStrengths: llmMatch?.keyStrengths || [
-        `${effectiveCandidate.experience || '8+ Years'} recorded industry experience`,
-        `Direct proficiency in ${ruleMatch.matchingSkills.slice(0, 3).join(', ') || 'core enterprise stack'}`,
-        `${ruleMatch.titleMatchLabel || 'Aligned technical capability'}`
-      ],
-      riskFactors: llmMatch?.riskFactors || (ruleMatch.missingSkills.length > 0 ? [
-        `Missing required skills: ${ruleMatch.missingSkills.slice(0, 3).join(', ')}`,
-        ruleMatch.stateMatchStatus === 'relocation_needed' ? 'Candidate is out of state for this position' : 'Confirm recent hands-on version experience'
-      ] : ['Zero critical blockers detected']),
+      keyStrengths: mergedStrengths,
+      riskFactors: mergedRiskFactors,
       interviewQuestions: llmMatch?.interviewQuestions || [
         `Can you describe your experience implementing solutions with ${ruleMatch.matchingSkills[0] || 'core technologies'}?`,
         `How have you handled ${ruleMatch.missingSkills[0] || 'advanced integration'} requirements in previous engagements?`,
         `Are you available for ${job.location || 'the position location'} and comfortable with the ${job.rate || 'bill rate'}?`
       ],
       evaluatedAt: new Date().toISOString(),
-      model: llmMatch ? 'Groq Llama 3.3 70B & Deep ATS NLP' : 'Deep ATS 5-Tier Rule Engine'
+      model: llmMatch ? 'Groq Llama 3.3 70B & Deep ATS NLP' : 'Deep ATS 6-Dimension Rule Engine'
     };
 
     // Cache evaluation
@@ -14314,7 +14414,8 @@ app.post('/api/candidates/multi-req-match', express.json(), async (req, res) => 
         expMatchLabel: evalRes.expMatchLabel || 'Evaluated',
         matchingSkills: evalRes.matchingRequiredSkills || evalRes.matchingSkills || [],
         missingSkills: evalRes.missingRequiredSkills || evalRes.missingSkills || [],
-        matchingPreferredSkills: evalRes.matchingPreferredSkills || []
+        matchingPreferredSkills: evalRes.matchingPreferredSkills || [],
+        certificationMatch: evalRes.certificationMatch || null
       };
     }).sort((a, b) => b.matchScore - a.matchScore);
 

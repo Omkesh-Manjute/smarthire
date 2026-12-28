@@ -1670,13 +1670,13 @@ export default function SubmittalPackPage() {
   // Filtered Job Requisitions for Search Combobox
   const filteredJobs = useMemo(() => {
     const q = jobSearchQuery.trim().toLowerCase()
-    if (!q) return jobs.slice(0, 25)
+    if (!q) return jobs
     return jobs.filter(j => {
       const titleStr = (j.title || '').toLowerCase()
       const clientStr = (j.client || '').toLowerCase()
       const idStr = String(j.id || '').toLowerCase()
       return titleStr.includes(q) || clientStr.includes(q) || idStr.includes(q)
-    }).slice(0, 30)
+    })
   }, [jobs, jobSearchQuery])
 
   // Lazy-load full candidate resume if missing in summary

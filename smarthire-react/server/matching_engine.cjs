@@ -660,16 +660,27 @@
       const educationCerts = [];
 
       // Categorize skills & text keywords
+      const descCertPreview = extractJobCertifications({ title, skills: [], description: rawDesc });
+      const descPreferredCertIds = new Set(descCertPreview.preferred.map(c => c.id));
+      const descMandatoryCertIds = new Set(descCertPreview.mandatory.map(c => c.id));
+
       rawSkills.forEach((skill) => {
         const lower = skill.toLowerCase();
         const isExplicitPreferred = (
           lower.includes('preferred') ||
           lower.includes('nice to have') ||
           lower.includes('plus') ||
-          lower.includes('optional')
+          lower.includes('optional') ||
+          lower.includes('desired')
         );
 
-        const cleanSkill = skill.replace(/\(preferred\)|\(optional\)|\(plus\)/gi, '').trim();
+        const cleanSkill = skill.replace(/\(preferred\)|\(optional\)|\(plus\)|\(desired\)|\s*-\s*preferred/gi, '').trim();
+        const skillCertHits = extractCertificationsFromText(cleanSkill);
+        const isCertOnlySkill = skillCertHits.length > 0 && (
+          skillCertHits.some(c => descPreferredCertIds.has(c.id) || descMandatoryCertIds.has(c.id)) ||
+          /\b(certif|license|pmp|csm|psm|itil|cissp|cisa|cism|ccna|ccnp|cka|ckad|togaf|prince2|cbap|istqb|ceh|oscp|pl-\d{3}|az-\d{3}|dp-\d{3}|sc-\d{3})\b/i.test(cleanSkill)
+        );
+        const isPreferredViaDesc = isCertOnlySkill && skillCertHits.every(c => descPreferredCertIds.has(c.id) && !descMandatoryCertIds.has(c.id));
 
         if (isExplicitPreferred) {
           preferredSkills.push({
@@ -677,6 +688,33 @@
             classification: 'Preferred',
             importance: 'Medium',
             category: 'Preferred Skills',
+            isCertification: skillCertHits.length > 0,
+            certIds: skillCertHits.map(c => c.id),
+            evidenceKeywords: [cleanSkill.toLowerCase()]
+          });
+        } else if (isPreferredViaDesc) {
+          educationCerts.push({
+            name: cleanSkill.toLowerCase().includes('certif') ? cleanSkill : `${skillCertHits[0].label} (Preferred)`,
+            classification: 'Preferred',
+            importance: 'Low',
+            category: 'Education & Certifications',
+            isCertification: true,
+            certIds: skillCertHits.map(c => c.id),
+            allowHigher: descCertPreview.preferred.some(c => c.id === skillCertHits[0].id && c.allowHigher),
+            evidenceKeywords: [cleanSkill.toLowerCase()]
+          });
+        } else if (
+          isCertOnlySkill ||
+          lower.includes('pmp') || lower.includes('csm') || lower.includes('bachelor') ||
+          lower.includes('degree') || lower.includes('certification') || lower.includes('certified')
+        ) {
+          educationCerts.push({
+            name: cleanSkill,
+            classification: 'Mandatory',
+            importance: skillCertHits.length > 0 ? 'High' : 'Medium',
+            category: 'Education & Certifications',
+            isCertification: skillCertHits.length > 0 || /certif/i.test(cleanSkill),
+            certIds: skillCertHits.map(c => c.id),
             evidenceKeywords: [cleanSkill.toLowerCase()]
           });
         } else if (
@@ -705,17 +743,6 @@
             classification: 'Mandatory',
             importance: 'High',
             category: 'Domain / Functional',
-            evidenceKeywords: [cleanSkill.toLowerCase()]
-          });
-        } else if (
-          lower.includes('pmp') || lower.includes('csm') || lower.includes('bachelor') ||
-          lower.includes('degree') || lower.includes('certification') || lower.includes('certified')
-        ) {
-          educationCerts.push({
-            name: cleanSkill,
-            classification: 'Mandatory',
-            importance: 'Medium',
-            category: 'Education & Certifications',
             evidenceKeywords: [cleanSkill.toLowerCase()]
           });
         } else {
@@ -1007,18 +1034,43 @@
         evidenceKeywords: ['years', 'experience']
       });
 
-      // Mandatory Certifications if noted
-      if (combinedText.includes('pmp') || combinedText.includes('csm') || combinedText.includes('certified scrum master')) {
-        if (!educationCerts.some(c => c.name.toLowerCase().includes('pmp') || c.name.toLowerCase().includes('csm'))) {
-          educationCerts.push({
-            name: 'PMP or CSM Certification',
-            classification: 'Mandatory',
-            importance: 'Medium',
-            category: 'Education & Certifications',
-            evidenceKeywords: ['pmp', 'csm', 'certified scrum master', 'project management professional']
-          });
-        }
-      }
+      // Comprehensive Mandatory & Preferred Certification extraction from full JD
+      const existingCertIds = new Set();
+      [...educationCerts, ...preferredSkills].forEach(item => {
+        if (Array.isArray(item.certIds)) item.certIds.forEach(cid => existingCertIds.add(cid));
+        extractCertificationsFromText(item.name || '').forEach(c => existingCertIds.add(c.id));
+      });
+
+      const jdCerts = extractJobCertifications(rawJob);
+      jdCerts.mandatory.forEach(cert => {
+        if (existingCertIds.has(cert.id)) return;
+        existingCertIds.add(cert.id);
+        educationCerts.push({
+          name: cert.allowHigher ? `${cert.label} or higher` : cert.label,
+          classification: 'Mandatory',
+          importance: 'High',
+          category: 'Education & Certifications',
+          isCertification: true,
+          certIds: [cert.id],
+          allowHigher: Boolean(cert.allowHigher),
+          evidenceKeywords: [cert.shortLabel.toLowerCase(), cert.label.toLowerCase()]
+        });
+      });
+
+      jdCerts.preferred.forEach(cert => {
+        if (existingCertIds.has(cert.id)) return;
+        existingCertIds.add(cert.id);
+        educationCerts.push({
+          name: `${cert.allowHigher ? `${cert.label} or higher` : cert.label} (Preferred)`,
+          classification: 'Preferred',
+          importance: 'Low',
+          category: 'Education & Certifications',
+          isCertification: true,
+          certIds: [cert.id],
+          allowHigher: Boolean(cert.allowHigher),
+          evidenceKeywords: [cert.shortLabel.toLowerCase(), cert.label.toLowerCase()]
+        });
+      });
 
       // Build flat requirements array with unique IDs
       const allRequirements = [];
@@ -1056,6 +1108,7 @@
         location,
         summary: jobSummary,
         rawDescription: rawDesc,
+        skills: rawSkills,
         jdHash,
         requiredYears,
         eligibilityRules: {
@@ -1256,8 +1309,20 @@
       // E. SPECIAL RULE 5: In-Progress Degree / Education Gating
       // (Treat expected graduation e.g. June 2027 as not yet completed!)
       // ---------------------------------------------------------------------
-      const isEducationReq = (requirement.category === 'Education & Certifications' || reqLower.includes('degree') || reqLower.includes('bachelor') || reqLower.includes('education')) &&
-        !reqLower.includes('pmp') && !reqLower.includes('csm') && !reqLower.includes('safe') && !reqLower.includes('certif');
+      const reqCertsFromName = extractCertificationsFromText(reqName);
+      const isCertRequirement = Boolean(
+        requirement.isCertification ||
+        (Array.isArray(requirement.certIds) && requirement.certIds.length > 0) ||
+        reqCertsFromName.length > 0 ||
+        (/\b(certif|license)\b/i.test(reqName) && !/\b(degree|bachelor|master|m\.s\.|b\.s\.|b\.a\.|phd|diploma)\b/i.test(reqName))
+      );
+
+      const isEducationReq = !isCertRequirement && (
+        requirement.category === 'Education & Certifications' ||
+        reqLower.includes('degree') ||
+        reqLower.includes('bachelor') ||
+        reqLower.includes('education')
+      );
 
       if (isEducationReq) {
         const p1 = /(?:bachelor|master|b\.s\.|b\.a\.|degree)[^\n\r•·]{0,80}?(?:expected|anticipated|in progress|projected|class of)\s*(?:[a-zA-Z]+\s*)?(202[5-9]|203\d)/i;
@@ -1286,6 +1351,104 @@
             evidenceScore: EVIDENCE_SCORES[EVIDENCE_STATUS.NOT_DEMONSTRATED],
             resumeEvidence: '',
             gapOrQualification: `No explicit degree or completed higher education credentials found in extracted resume text.`
+          };
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // E2. SPECIAL RULE 5B: Strict Certification & License Matching
+      // (Canonical synonyms, "or higher" ladders, in-progress/expired detection,
+      //  and zero false partial matches from generic words like "certification"!)
+      // ---------------------------------------------------------------------
+      if (isCertRequirement) {
+        const targetCertIds = (Array.isArray(requirement.certIds) && requirement.certIds.length > 0)
+          ? requirement.certIds
+          : reqCertsFromName.map(c => c.id);
+        const allowHigher = Boolean(requirement.allowHigher || /\bor\s+higher\b|\bor\s+above\b|\bor\s+equivalent\b/i.test(reqName));
+
+        if (targetCertIds.length > 0) {
+          const candSourceText = `${candidateTitle || ''} ${(skillsLower || []).join(', ')} ${cleanText || ''}`;
+          const foundCandCerts = extractCertificationsFromText(candSourceText);
+          const candidateById = new Map();
+          foundCandCerts.forEach(c => {
+            const existing = candidateById.get(c.id);
+            if (!existing || (existing.status !== 'active' && c.status === 'active')) {
+              candidateById.set(c.id, c);
+            }
+          });
+
+          let activeHit = null;
+          let inProgressHit = null;
+          let expiredHit = null;
+          let matchedViaHigher = false;
+
+          for (const targetId of targetCertIds) {
+            const spec = CERTIFICATION_BY_ID.get(targetId);
+            const acceptableIds = [targetId, ...(allowHigher && spec && Array.isArray(spec.higherIds) ? spec.higherIds : [])];
+            for (const candId of acceptableIds) {
+              const hit = candidateById.get(candId);
+              if (!hit) continue;
+              if (hit.status === 'active') {
+                activeHit = hit;
+                matchedViaHigher = candId !== targetId;
+                break;
+              } else if (hit.status === 'in_progress' && !inProgressHit) {
+                inProgressHit = hit;
+              } else if (hit.status === 'expired' && !expiredHit) {
+                expiredHit = hit;
+              }
+            }
+            if (activeHit) break;
+          }
+
+          if (activeHit) {
+            const higherNote = matchedViaHigher ? ` (satisfies "${reqName}" via higher-level credential)` : '';
+            return {
+              evidenceStatus: EVIDENCE_STATUS.DIRECT_MATCH,
+              evidenceScore: EVIDENCE_SCORES[EVIDENCE_STATUS.DIRECT_MATCH],
+              resumeEvidence: activeHit.evidenceSnippet
+                ? `"${activeHit.evidenceSnippet}"${higherNote}`
+                : `Verified certification: ${activeHit.label}${higherNote}`,
+              gapOrQualification: ''
+            };
+          }
+
+          if (inProgressHit) {
+            return {
+              evidenceStatus: EVIDENCE_STATUS.PARTIAL_MATCH,
+              evidenceScore: EVIDENCE_SCORES[EVIDENCE_STATUS.PARTIAL_MATCH],
+              resumeEvidence: inProgressHit.evidenceSnippet
+                ? `"${inProgressHit.evidenceSnippet}"`
+                : `In progress: ${inProgressHit.label}`,
+              gapOrQualification: `Certification in progress (${inProgressHit.label}) — not yet conferred. Verify completion timeline before submission.`
+            };
+          }
+
+          if (expiredHit) {
+            return {
+              evidenceStatus: EVIDENCE_STATUS.PARTIAL_MATCH,
+              evidenceScore: EVIDENCE_SCORES[EVIDENCE_STATUS.PARTIAL_MATCH],
+              resumeEvidence: expiredHit.evidenceSnippet
+                ? `"${expiredHit.evidenceSnippet}"`
+                : `Expired credential: ${expiredHit.label}`,
+              gapOrQualification: `Certification appears expired (${expiredHit.label}). Verify active renewal status.`
+            };
+          }
+
+          const targetLabels = targetCertIds.map(tid => CERTIFICATION_BY_ID.get(tid)?.shortLabel || tid).join(' or ');
+          const otherCerts = foundCandCerts
+            .filter(c => !targetCertIds.includes(c.id))
+            .map(c => c.shortLabel);
+          const otherUnique = [...new Set(otherCerts)];
+          const otherNote = otherUnique.length > 0
+            ? ` Other certification(s) listed: ${otherUnique.join(', ')}.`
+            : '';
+
+          return {
+            evidenceStatus: EVIDENCE_STATUS.NOT_DEMONSTRATED,
+            evidenceScore: EVIDENCE_SCORES[EVIDENCE_STATUS.NOT_DEMONSTRATED],
+            resumeEvidence: '',
+            gapOrQualification: `Required certification (${targetLabels}) not found in resume.${otherNote}`
           };
         }
       }
@@ -1467,11 +1630,29 @@
       }
 
       // ---------------------------------------------------------------------
-      // J. PARTIAL MATCH CHECK
+      // J. PARTIAL MATCH CHECK (excludes generic stopwords that cause false matches)
       // ---------------------------------------------------------------------
-      const titleTokens = titleLower.split(/\s+/).filter(t => t.length > 3);
-      const reqTokens = reqLower.split(/\s+/).filter(t => t.length > 3);
-      const hasOverlap = reqTokens.some(rt => text.includes(rt) || titleTokens.some(tt => tt.includes(rt)));
+      const GENERIC_PARTIAL_STOPWORDS = new Set([
+        'certification', 'certifications', 'certified', 'certificate', 'license', 'licensed',
+        'management', 'manager', 'managing', 'experience', 'experienced', 'relevant',
+        'professional', 'development', 'developer', 'implementation', 'delivery', 'deliver',
+        'support', 'required', 'preferred', 'optional', 'higher', 'above', 'equivalent',
+        'associate', 'practitioner', 'specialist', 'solution', 'solutions', 'enterprise',
+        'system', 'systems', 'level', 'years', 'year', 'hands', 'skill', 'skills',
+        'ability', 'strong', 'knowledge', 'understanding', 'working', 'using', 'including',
+        'across', 'within', 'project', 'projects', 'program', 'programs', 'business',
+        'technical', 'process', 'processes', 'planning', 'facilitation', 'architecture',
+        'lifecycle', 'application', 'applications', 'team', 'teams', 'lead', 'leadership',
+        'senior', 'junior', 'data', 'platform', 'service', 'services', 'software'
+      ]);
+      const titleTokens = titleLower.split(/[\s,/\-()]+/).filter(t => t.length > 3 && !GENERIC_PARTIAL_STOPWORDS.has(t));
+      const reqTokens = reqLower
+        .split(/[\s,/\-()&]+/)
+        .filter(t => t.length > 3 && !GENERIC_PARTIAL_STOPWORDS.has(t));
+      const hasOverlap = reqTokens.length > 0 && reqTokens.some(rt => {
+        const rx = new RegExp(`\\b${rt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+        return rx.test(text) || titleTokens.some(tt => tt === rt);
+      });
 
       if (hasOverlap) {
         const partSnippet = ResumeEvidenceExtractor.extractAuthenticSentenceSnippet(cleanText, reqTokens);
@@ -2719,6 +2900,16 @@ ${plainSigPrefix}${finalSignatureText}`;
     const resumeHash = simpleHash(candidate?.resumeText || candidate?.summary || '');
     const cacheKey = `${jd.jdHash}_${candidate?.id || simpleHash(candName)}_${resumeHash}_${CONFIG_VERSION}`;
 
+    // Evaluate structured certification match summary
+    const certificationMatch = evaluateCertificationMatch(candidate || evidenceProfile, jd);
+    const certStatusSummary = certificationMatch.required.length > 0
+      ? (certificationMatch.missingRequired.length === 0 && certificationMatch.inProgressRequired.length === 0 && certificationMatch.expiredRequired.length === 0
+          ? `All required certifications matched (${certificationMatch.matchedRequired.join(', ')})`
+          : `${certificationMatch.matchedRequired.length}/${certificationMatch.required.length} required matched${certificationMatch.missingRequired.length > 0 ? `; missing: ${certificationMatch.missingRequired.join(', ')}` : ''}`)
+      : (certificationMatch.candidateCertsFound.length > 0
+          ? `Found: ${certificationMatch.candidateCertsFound.map(c => c.shortLabel).join(', ')}`
+          : (verification.sourceSectionsFound.includes('Certifications') ? 'Certifications present in profile' : 'None specified'));
+
     return {
       cacheKey,
       engineVersion: ENGINE_VERSION,
@@ -2751,6 +2942,7 @@ ${plainSigPrefix}${finalSignatureText}`;
       gaps: scoring.gaps,
       skillsMatchTable: scoring.skillsMatchTable,
       requiredSkills: scoring.requiredSkills,
+      certificationMatch,
       preferredSkills: {
         matched: scoring.skillsMatchTable.filter(r => r.classification === 'Preferred' && (r.evidenceStatus === EVIDENCE_STATUS.DIRECT_MATCH || r.evidenceStatus === EVIDENCE_STATUS.STRONG_EQUIVALENT)).map(r => r.requirement),
         gaps: scoring.skillsMatchTable.filter(r => r.classification === 'Preferred' && (r.evidenceStatus === EVIDENCE_STATUS.NOT_DEMONSTRATED || r.evidenceStatus === EVIDENCE_STATUS.PARTIAL_MATCH)).map(r => r.requirement)
@@ -2758,7 +2950,7 @@ ${plainSigPrefix}${finalSignatureText}`;
       experienceAndCertifications: {
         summary: `${candidate?.experience || (evidenceProfile.documentedExperienceYears ? evidenceProfile.documentedExperienceYears + '+ Years' : 'Demonstrated')} experience.`,
         relevantYears: candidate?.experience || (evidenceProfile.documentedExperienceYears ? evidenceProfile.documentedExperienceYears + '+ Years' : '5+ Years'),
-        certificationsStatus: verification.sourceSectionsFound.includes('Certifications') ? 'Certifications present in profile' : 'Verification pending'
+        certificationsStatus: certStatusSummary
       },
       interviewQuestions,
       reasoning: recObj.explanation,
@@ -2974,14 +3166,352 @@ ${plainSigPrefix}${finalSignatureText}`;
     return { deadline, workMode, location };
   }
 
+  function getUsEasternBusinessDate() {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).formatToParts(new Date());
+      const y = parseInt(parts.find(p => p.type === 'year')?.value || '2026', 10);
+      const m = parseInt(parts.find(p => p.type === 'month')?.value || '1', 10);
+      const d = parseInt(parts.find(p => p.type === 'day')?.value || '1', 10);
+      return new Date(y, m - 1, d);
+    } catch (_) {
+      const d = new Date();
+      d.setHours(0, 0, 0, 0);
+      return d;
+    }
+  }
+
+  /**
+   * Canonical IT / Cloud / Security / PM / Data / Enterprise Certification Registry.
+   * Supports exact word-boundary aliases, exam codes, and "or higher" ladders.
+   */
+  const CERTIFICATION_REGISTRY = [
+    // Project Management & Agile
+    { id: 'pmp', label: 'PMP Certification', shortLabel: 'PMP', higherIds: ['pgmp'], patterns: [/\bpmp\b/i, /\bproject\s+management\s+professional\b/i] },
+    { id: 'pgmp', label: 'PgMP Certification', shortLabel: 'PgMP', patterns: [/\bpgmp\b/i, /\bprogram\s+management\s+professional\b/i] },
+    { id: 'capm', label: 'CAPM Certification', shortLabel: 'CAPM', higherIds: ['pmp', 'pgmp'], patterns: [/\bcapm\b/i, /\bcertified\s+associate\s+in\s+project\s+management\b/i] },
+    { id: 'pmi_acp', label: 'PMI-ACP Certification', shortLabel: 'PMI-ACP', patterns: [/\bpmi[\s-]?acp\b/i, /\bagile\s+certified\s+practitioner\b/i] },
+    { id: 'csm', label: 'Certified ScrumMaster (CSM)', shortLabel: 'CSM', higherIds: ['acsm', 'csp_sm'], patterns: [/\bcsm\b/i, /\bcertified\s+scrum\s*master\b/i] },
+    { id: 'acsm', label: 'Advanced Certified ScrumMaster (A-CSM)', shortLabel: 'A-CSM', higherIds: ['csp_sm'], patterns: [/\ba[\s-]?csm\b/i, /\badvanced\s+certified\s+scrum\s*master\b/i] },
+    { id: 'csp_sm', label: 'CSP-SM Certification', shortLabel: 'CSP-SM', patterns: [/\bcsp[\s-]?sm\b/i] },
+    { id: 'cspo', label: 'Certified Scrum Product Owner (CSPO)', shortLabel: 'CSPO', patterns: [/\bcspo\b/i, /\bcertified\s+scrum\s+product\s+owner\b/i] },
+    { id: 'psm', label: 'Professional Scrum Master (PSM)', shortLabel: 'PSM', patterns: [/\bpsm\s*(?:i|ii|iii|1|2|3)?\b/i, /\bprofessional\s+scrum\s+master\b/i] },
+    { id: 'safe', label: 'SAFe Agilist / Certification', shortLabel: 'SAFe', patterns: [/\bsafe\s+(?:\d(?:\.\d)?\s+)?(?:agilist|scrum\s+master|ssm|sasm|popm|spc|practitioner|rte|architect|devops|certif\w*)\b/i, /\bscaled\s+agile\s+framework\b/i, /\bleading\s+safe\b/i, /\b(?:certif\w*|hold\w*)\s+safe\b/i, /\bsafe\s+(?:certif\w*|agilist)\b/i, /\bSAFe\b/] },
+    { id: 'prince2', label: 'PRINCE2 Certification', shortLabel: 'PRINCE2', patterns: [/\bprince\s*2\b/i] },
+    { id: 'six_sigma', label: 'Lean Six Sigma Certification', shortLabel: 'Six Sigma', patterns: [/\bsix\s+sigma\s+(?:green|black|yellow|master\s+black)?\s*belt\b/i, /\blssgb\b/i, /\blssbb\b/i, /\bsix\s+sigma\b/i] },
+    { id: 'cbap', label: 'CBAP Certification', shortLabel: 'CBAP', patterns: [/\bcbap\b/i, /\bcertified\s+business\s+analysis\s+professional\b/i] },
+    { id: 'ccba', label: 'CCBA Certification', shortLabel: 'CCBA', higherIds: ['cbap'], patterns: [/\bccba\b/i] },
+    { id: 'ecba', label: 'ECBA Certification', shortLabel: 'ECBA', higherIds: ['ccba', 'cbap'], patterns: [/\becba\b/i] },
+    // IT Service / Architecture / QA / HR / Finance
+    { id: 'itil', label: 'ITIL Certification', shortLabel: 'ITIL', patterns: [/\bitil(?:\s*(?:v\s*[34]|4|3|foundation|practitioner|expert|master|managing))?\b/i] },
+    { id: 'togaf', label: 'TOGAF Certification', shortLabel: 'TOGAF', patterns: [/\btogaf\b/i] },
+    { id: 'istqb', label: 'ISTQB Certification', shortLabel: 'ISTQB', patterns: [/\bistqb\b/i, /\bctfl\b/i, /\bctal\b/i] },
+    { id: 'cpa', label: 'CPA License', shortLabel: 'CPA', patterns: [/\bcpa\b/i, /\bcertified\s+public\s+accountant\b/i] },
+    { id: 'pe_license', label: 'Professional Engineer (PE) License', shortLabel: 'PE', patterns: [/\bprofessional\s+engineer\s*\(?\s*pe\s*\)?/i, /\bpe\s+license\b/i] },
+    { id: 'shrm', label: 'SHRM-CP / SHRM-SCP', shortLabel: 'SHRM', patterns: [/\bshrm[\s-]?(?:cp|scp)\b/i] },
+    // Cybersecurity & Compliance
+    { id: 'cissp', label: 'CISSP Certification', shortLabel: 'CISSP', patterns: [/\bcissp\b/i] },
+    { id: 'cisa', label: 'CISA Certification', shortLabel: 'CISA', patterns: [/\bcisa\b/i] },
+    { id: 'cism', label: 'CISM Certification', shortLabel: 'CISM', patterns: [/\bcism\b/i] },
+    { id: 'crisc', label: 'CRISC Certification', shortLabel: 'CRISC', patterns: [/\bcrisc\b/i] },
+    { id: 'ceh', label: 'CEH Certification', shortLabel: 'CEH', patterns: [/\bceh\b/i, /\bcertified\s+ethical\s+hacker\b/i] },
+    { id: 'oscp', label: 'OSCP Certification', shortLabel: 'OSCP', patterns: [/\boscp\b/i] },
+    { id: 'cipp', label: 'CIPP / CIPM Privacy Certification', shortLabel: 'CIPP/CIPM', patterns: [/\bcipp(?:\/[a-z]+)?\b/i, /\bcipm\b/i] },
+    { id: 'comptia_sec_plus', label: 'CompTIA Security+', shortLabel: 'Security+', higherIds: ['comptia_cysa_plus', 'comptia_casp_plus', 'cissp'], patterns: [/\b(?:comptia\s+)?security\s*\+/i, /\bsec\s*\+/i, /\bsy0[\s-]?(?:501|601|701)\b/i, /\bsecurity\s+plus\b/i] },
+    { id: 'comptia_net_plus', label: 'CompTIA Network+', shortLabel: 'Network+', higherIds: ['ccna', 'ccnp'], patterns: [/\b(?:comptia\s+)?network\s*\+/i, /\bn10[\s-]?(?:007|008|009)\b/i, /\bnetwork\s+plus\b/i] },
+    { id: 'comptia_a_plus', label: 'CompTIA A+', shortLabel: 'A+', patterns: [/\bcomptia\s+a\s*\+/i] },
+    { id: 'comptia_cysa_plus', label: 'CompTIA CySA+', shortLabel: 'CySA+', higherIds: ['comptia_casp_plus', 'cissp'], patterns: [/\bcysa\s*\+/i, /\bcs0[\s-]?(?:002|003)\b/i] },
+    { id: 'comptia_casp_plus', label: 'CompTIA CASP+ / SecurityX', shortLabel: 'CASP+', patterns: [/\bcasp\s*\+/i, /\bsecurityx\b/i] },
+    // Networking, Linux & Containers
+    { id: 'ccna', label: 'Cisco CCNA', shortLabel: 'CCNA', higherIds: ['ccnp', 'ccie'], patterns: [/\bccna\b/i] },
+    { id: 'ccnp', label: 'Cisco CCNP', shortLabel: 'CCNP', higherIds: ['ccie'], patterns: [/\bccnp\b/i] },
+    { id: 'ccie', label: 'Cisco CCIE', shortLabel: 'CCIE', patterns: [/\bccie\b/i] },
+    { id: 'cka', label: 'Certified Kubernetes Administrator (CKA)', shortLabel: 'CKA', higherIds: ['cks'], patterns: [/\bcka\b/i, /\bcertified\s+kubernetes\s+administrator\b/i] },
+    { id: 'ckad', label: 'Certified Kubernetes App Developer (CKAD)', shortLabel: 'CKAD', patterns: [/\bckad\b/i, /\bcertified\s+kubernetes\s+application\s+developer\b/i] },
+    { id: 'cks', label: 'Certified Kubernetes Security Specialist (CKS)', shortLabel: 'CKS', patterns: [/\bcks\b/i] },
+    { id: 'terraform_assoc', label: 'HashiCorp Terraform Associate', shortLabel: 'Terraform Associate', patterns: [/\bterraform\s+associate\b/i, /\bhashicorp\s+certified[\s:]+terraform\b/i] },
+    { id: 'rhcsa', label: 'Red Hat RHCSA', shortLabel: 'RHCSA', higherIds: ['rhce'], patterns: [/\brhcsa\b/i] },
+    { id: 'rhce', label: 'Red Hat RHCE', shortLabel: 'RHCE', patterns: [/\brhce\b/i] },
+    // AWS
+    { id: 'aws_ccp', label: 'AWS Certified Cloud Practitioner', shortLabel: 'AWS CCP', higherIds: ['aws_saa', 'aws_dva', 'aws_soa', 'aws_sap'], patterns: [/\baws\s+(?:certified\s+)?cloud\s+practitioner\b/i, /\bclf[\s-]?c0[12]\b/i] },
+    { id: 'aws_saa', label: 'AWS Certified Solutions Architect', shortLabel: 'AWS SAA', higherIds: ['aws_sap'], patterns: [/\baws\s+(?:certified\s+)?solutions?\s+architect\b/i, /\bsaa[\s-]?c0[123]\b/i] },
+    { id: 'aws_sap', label: 'AWS Certified Solutions Architect Professional', shortLabel: 'AWS SAP', patterns: [/\baws\s+(?:certified\s+)?solutions?\s+architect\s+[\s-]?\s*professional\b/i, /\bsap[\s-]?c0[12]\b/i] },
+    { id: 'aws_dva', label: 'AWS Certified Developer', shortLabel: 'AWS DVA', patterns: [/\baws\s+(?:certified\s+)?developer\b/i, /\bdva[\s-]?c0[12]\b/i] },
+    { id: 'aws_soa', label: 'AWS Certified SysOps Administrator', shortLabel: 'AWS SysOps', patterns: [/\baws\s+(?:certified\s+)?sysops\b/i, /\bsoa[\s-]?c0[12]\b/i] },
+    { id: 'aws_devops', label: 'AWS Certified DevOps Engineer', shortLabel: 'AWS DevOps', patterns: [/\baws\s+(?:certified\s+)?devops\s+engineer\b/i, /\bdop[\s-]?c0[12]\b/i] },
+    { id: 'aws_sec', label: 'AWS Certified Security Specialty', shortLabel: 'AWS Security', patterns: [/\baws\s+(?:certified\s+)?security[\s-]+specialty\b/i, /\bscs[\s-]?c0[12]\b/i] },
+    // Microsoft Azure & Power Platform
+    { id: 'ms_az_900', label: 'Microsoft AZ-900 (Azure Fundamentals)', shortLabel: 'AZ-900', higherIds: ['ms_az_104', 'ms_az_204', 'ms_az_305'], patterns: [/\baz[\s-]?900\b/i, /\bazure\s+fundamentals\b/i] },
+    { id: 'ms_az_104', label: 'Microsoft AZ-104 (Azure Administrator)', shortLabel: 'AZ-104', higherIds: ['ms_az_305', 'ms_az_400'], patterns: [/\baz[\s-]?104\b/i, /\bazure\s+administrator\s+associate\b/i] },
+    { id: 'ms_az_204', label: 'Microsoft AZ-204 (Azure Developer)', shortLabel: 'AZ-204', higherIds: ['ms_az_305', 'ms_az_400'], patterns: [/\baz[\s-]?204\b/i, /\bazure\s+developer\s+associate\b/i] },
+    { id: 'ms_az_305', label: 'Microsoft AZ-305 (Azure Solutions Architect)', shortLabel: 'AZ-305', patterns: [/\baz[\s-]?30[345]\b/i, /\bazure\s+solutions?\s+architect\b/i] },
+    { id: 'ms_az_400', label: 'Microsoft AZ-400 (Azure DevOps Engineer)', shortLabel: 'AZ-400', patterns: [/\baz[\s-]?400\b/i, /\bazure\s+devops\s+engineer\s+expert\b/i] },
+    { id: 'ms_az_500', label: 'Microsoft AZ-500 (Azure Security Engineer)', shortLabel: 'AZ-500', patterns: [/\baz[\s-]?500\b/i, /\bazure\s+security\s+engineer\s+associate\b/i] },
+    { id: 'ms_sc_200', label: 'Microsoft SC-200 (Security Ops Analyst)', shortLabel: 'SC-200', patterns: [/\bsc[\s-]?200\b/i] },
+    { id: 'ms_sc_300', label: 'Microsoft SC-300 (Identity & Access)', shortLabel: 'SC-300', patterns: [/\bsc[\s-]?300\b/i] },
+    { id: 'ms_dp_203', label: 'Microsoft DP-203 (Data Engineer)', shortLabel: 'DP-203', patterns: [/\bdp[\s-]?203\b/i, /\bazure\s+data\s+engineer\s+associate\b/i] },
+    { id: 'ms_dp_600', label: 'Microsoft DP-600 (Fabric Analytics)', shortLabel: 'DP-600', patterns: [/\bdp[\s-]?600\b/i] },
+    { id: 'ms_pl_900', label: 'Microsoft PL-900 (Power Platform Fundamentals)', shortLabel: 'PL-900', higherIds: ['ms_pl_100', 'ms_pl_200', 'ms_pl_400', 'ms_pl_600'], patterns: [/\bpl[\s-]?900\b/i, /\bpower\s+platform\s+fundamentals\b/i] },
+    { id: 'ms_pl_100', label: 'Microsoft PL-100 (Power Platform App Maker)', shortLabel: 'PL-100', higherIds: ['ms_pl_200', 'ms_pl_400', 'ms_pl_600'], patterns: [/\bpl[\s-]?100\b/i] },
+    { id: 'ms_pl_200', label: 'Microsoft PL-200 (Power Platform Functional Consultant)', shortLabel: 'PL-200', higherIds: ['ms_pl_600'], patterns: [/\bpl[\s-]?200\b/i] },
+    { id: 'ms_pl_300', label: 'Microsoft PL-300 (Power BI Data Analyst)', shortLabel: 'PL-300', patterns: [/\bpl[\s-]?300\b/i, /\bpower\s+bi\s+data\s+analyst\s+associate\b/i] },
+    { id: 'ms_pl_400', label: 'Microsoft PL-400 (Power Platform Developer)', shortLabel: 'PL-400', higherIds: ['ms_pl_600'], patterns: [/\bpl[\s-]?400\b/i, /\bpower\s+platform\s+developer\s+(?:associate|certified)\b/i, /\bpowerapps\s+(?:developer|professional)\s+certif\w*/i] },
+    { id: 'ms_pl_500', label: 'Microsoft PL-500 (Power Automate RPA)', shortLabel: 'PL-500', patterns: [/\bpl[\s-]?500\b/i] },
+    { id: 'ms_pl_600', label: 'Microsoft PL-600 (Power Platform Solution Architect)', shortLabel: 'PL-600', patterns: [/\bpl[\s-]?600\b/i, /\bpower\s+platform\s+solution\s+architect\b/i] },
+    // Google Cloud, Data, Salesforce & ServiceNow
+    { id: 'gcp_pca', label: 'Google Cloud Professional Cloud Architect', shortLabel: 'GCP PCA', patterns: [/\bgcp\s+(?:certified\s+)?professional\s+cloud\s+architect\b/i, /\bgoogle\s+(?:cloud\s+)?(?:certified\s+)?professional\s+cloud\s+architect\b/i] },
+    { id: 'gcp_ace', label: 'Google Cloud Associate Cloud Engineer', shortLabel: 'GCP ACE', higherIds: ['gcp_pca'], patterns: [/\bgcp\s+associate\s+cloud\s+engineer\b/i, /\bgoogle\s+cloud\s+associate\s+cloud\s+engineer\b/i] },
+    { id: 'sf_admin', label: 'Salesforce Certified Administrator', shortLabel: 'Salesforce Admin', patterns: [/\bsalesforce\s+(?:certified\s+)?administrator\b/i, /\bsalesforce\s+admin\s+certif\w*/i] },
+    { id: 'sf_pd1', label: 'Salesforce Platform Developer I/II', shortLabel: 'Salesforce PD1/PD2', patterns: [/\bsalesforce\s+(?:certified\s+)?platform\s+developer\b/i, /\bpd[12]\b/i] },
+    { id: 'sf_app_builder', label: 'Salesforce Platform App Builder', shortLabel: 'Salesforce App Builder', patterns: [/\bsalesforce\s+(?:certified\s+)?platform\s+app\s+builder\b/i] },
+    { id: 'snow_csa', label: 'ServiceNow CSA', shortLabel: 'ServiceNow CSA', higherIds: ['snow_cad'], patterns: [/\bservicenow\s+(?:certified\s+system\s+administrator|csa)\b/i] },
+    { id: 'snow_cad', label: 'ServiceNow CAD', shortLabel: 'ServiceNow CAD', patterns: [/\bservicenow\s+(?:certified\s+application\s+developer|cad)\b/i] },
+    { id: 'snowpro', label: 'Snowflake SnowPro Certification', shortLabel: 'SnowPro', patterns: [/\bsnowpro\b/i] },
+    { id: 'databricks_cert', label: 'Databricks Certified Engineer', shortLabel: 'Databricks Certified', patterns: [/\bdatabricks\s+certified\b/i] }
+  ];
+
+  const CERTIFICATION_BY_ID = new Map(CERTIFICATION_REGISTRY.map(c => [c.id, c]));
+
+  function buildSmartResumeSnippet(rawText, maxChars = 10000) {
+    const text = String(rawText || '');
+    if (text.length <= maxChars) return text;
+    const headLen = Math.floor(maxChars * 0.65);
+    const tailLen = Math.max(0, maxChars - headLen - 40);
+    return `${text.slice(0, headLen)}\n... [middle section truncated] ...\n${text.slice(text.length - tailLen)}`;
+  }
+
+  function detectCertStatusFromContext(text, matchStart, matchEnd) {
+    // Bound context to the current clause/bullet/line so adjacent certs don't bleed status
+    const beforeSlice = text.slice(Math.max(0, matchStart - 45), matchStart);
+    const afterSlice = text.slice(matchEnd, Math.min(text.length, matchEnd + 55));
+    const beforeClause = beforeSlice.split(/[\n\r•·;.|]/).pop() || '';
+    const afterClause = afterSlice.split(/[\n\r•·;.|]/)[0] || '';
+    const windowText = `${beforeClause} ${afterClause}`;
+
+    if (/\b(in[\s-]progress|pursuing|candidate\s+for|exam\s+scheduled|studying\s+for|working\s+toward|expected\s+(?:in\s+)?(?:[a-z]+\s*)?202[5-9]|planned|pending\s+exam|anticipated)\b/i.test(windowText)) {
+      return 'in_progress';
+    }
+    if (/\b(expired|lapsed|inactive)\b/i.test(windowText)) {
+      return 'expired';
+    }
+    return 'active';
+  }
+
+  function extractCertificationsFromText(rawText) {
+    const text = String(rawText || '');
+    if (!text) return [];
+    const results = [];
+    const seen = new Map();
+
+    for (const spec of CERTIFICATION_REGISTRY) {
+      for (const pat of spec.patterns) {
+        const flags = pat.flags.includes('g') ? pat.flags : `${pat.flags}g`;
+        const rx = new RegExp(pat.source, flags);
+        let m;
+        while ((m = rx.exec(text)) !== null) {
+          const status = detectCertStatusFromContext(text, m.index, m.index + m[0].length);
+          const snippetStart = Math.max(0, m.index - 35);
+          const snippetEnd = Math.min(text.length, m.index + m[0].length + 55);
+          const snippet = text.slice(snippetStart, snippetEnd).replace(/\s+/g, ' ').trim();
+          const entry = {
+            id: spec.id,
+            label: spec.label,
+            shortLabel: spec.shortLabel,
+            matchedAlias: m[0],
+            status,
+            evidenceSnippet: snippet
+          };
+          const prev = seen.get(spec.id);
+          if (!prev || (prev.status !== 'active' && status === 'active')) {
+            seen.set(spec.id, entry);
+          }
+          if (status === 'active') break;
+        }
+      }
+    }
+
+    seen.forEach(v => results.push(v));
+    return results;
+  }
+
+  function classifyCertOccurrencePriority(text, matchStart, matchEnd) {
+    const beforeLocal = text.slice(Math.max(0, matchStart - 45), matchStart).split(/[\n\r•·]/).pop() || '';
+    const afterLocal = text.slice(matchEnd, Math.min(text.length, matchEnd + 40)).split(/[\n\r•·]/)[0] || '';
+    const localWindow = `${beforeLocal} ${afterLocal}`;
+
+    if (/\b(preferred|optional|nice\s+to\s+have|a\s+plus|plus|desired|bonus|highly\s+desired|not\s+required)\b/i.test(localWindow)) {
+      return { priority: 'Preferred', explicit: true };
+    }
+    if (/\b(required|mandatory|must\s+(?:have|hold|possess)|minimum)\b/i.test(localWindow)) {
+      return { priority: 'Mandatory', explicit: true };
+    }
+
+    // Check most recent section heading within preceding 500 chars
+    const prevBlock = text.slice(Math.max(0, matchStart - 500), matchStart);
+    const prefHeadMatches = [...prevBlock.matchAll(/(?:preferred\s+qualifications|preferred\s+skills|nice\s+to\s+have|desired\s+qualifications|bonus\s+skills)\s*[:\-]/gi)];
+    const reqHeadMatches = [...prevBlock.matchAll(/(?:required\s+qualifications|required\s+skills|minimum\s+qualifications|mandatory\s+qualifications|must\s+have|responsibilities|description|job\s+duties)\s*[:\-]/gi)];
+    const lastPrefIdx = prefHeadMatches.length > 0 ? prefHeadMatches[prefHeadMatches.length - 1].index : -1;
+    const lastReqIdx = reqHeadMatches.length > 0 ? reqHeadMatches[reqHeadMatches.length - 1].index : -1;
+    if (lastPrefIdx > lastReqIdx && lastPrefIdx !== -1) {
+      return { priority: 'Preferred', explicit: true };
+    }
+    return { priority: 'Mandatory', explicit: false };
+  }
+
+  function extractJobCertifications(rawJob) {
+    if (!rawJob) return { mandatory: [], preferred: [] };
+    const title = String(rawJob.title || rawJob.positionTitle || '');
+    const skillsArr = Array.isArray(rawJob.skills)
+      ? rawJob.skills.map(s => String(s || ''))
+      : (rawJob.skills ? String(rawJob.skills).split(/[,;|\n]/) : []);
+    const prefSkillsArr = Array.isArray(rawJob.preferredSkills)
+      ? rawJob.preferredSkills.map(s => String(s || ''))
+      : [];
+    const desc = String(rawJob.fullDescription || rawJob.rawDescription || rawJob.description || '');
+
+    const certState = new Map();
+
+    const scanSegment = (segmentText, defaultMode = null) => {
+      if (!segmentText) return;
+      for (const spec of CERTIFICATION_REGISTRY) {
+        for (const pat of spec.patterns) {
+          const flags = pat.flags.includes('g') ? pat.flags : `${pat.flags}g`;
+          const rx = new RegExp(pat.source, flags);
+          let m;
+          while ((m = rx.exec(segmentText)) !== null) {
+            const afterCtx = segmentText.slice(m.index + m[0].length, Math.min(segmentText.length, m.index + m[0].length + 28));
+            const allowHigher = /\bor\s+(?:higher|above|greater|equivalent)\b/i.test(afterCtx);
+            const cls = defaultMode
+              ? { priority: defaultMode, explicit: true }
+              : classifyCertOccurrencePriority(segmentText, m.index, m.index + m[0].length);
+            const existing = certState.get(spec.id) || {
+              id: spec.id,
+              label: spec.label,
+              shortLabel: spec.shortLabel,
+              allowHigher: false,
+              hasPref: false,
+              hasExplicitMand: false,
+              fromSkillsPreferred: false,
+              fromSkillsMandatory: false
+            };
+            if (allowHigher) existing.allowHigher = true;
+            if (cls.priority === 'Preferred') {
+              existing.hasPref = true;
+              if (defaultMode === 'Preferred') existing.fromSkillsPreferred = true;
+            } else {
+              if (cls.explicit) existing.hasExplicitMand = true;
+              if (defaultMode === 'Mandatory') existing.fromSkillsMandatory = true;
+            }
+            certState.set(spec.id, existing);
+          }
+        }
+      }
+    };
+
+    scanSegment(title);
+    skillsArr.forEach(s => {
+      const explicitPref = /\b(preferred|optional|nice\s+to\s+have|plus|desired)\b/i.test(s);
+      scanSegment(s, explicitPref ? 'Preferred' : null);
+    });
+    prefSkillsArr.forEach(s => scanSegment(s, 'Preferred'));
+    scanSegment(desc);
+
+    const mandatory = [];
+    const preferred = [];
+    certState.forEach(st => {
+      const isPreferred = (st.fromSkillsPreferred && !st.fromSkillsMandatory) || (st.hasPref && !st.hasExplicitMand);
+      const item = {
+        id: st.id,
+        label: st.label,
+        shortLabel: st.shortLabel,
+        allowHigher: st.allowHigher
+      };
+      if (isPreferred) preferred.push(item);
+      else mandatory.push(item);
+    });
+
+    return { mandatory, preferred };
+  }
+
+  function evaluateCertificationMatch(candidateOrText, rawJobOrExtracted) {
+    const candText = typeof candidateOrText === 'string'
+      ? candidateOrText
+      : `${candidateOrText?.role || candidateOrText?.title || ''} ${(Array.isArray(candidateOrText?.skills) ? candidateOrText.skills.join(', ') : String(candidateOrText?.skills || ''))} ${candidateOrText?.resumeText || candidateOrText?.summary || ''}`;
+
+    const extractedJobCerts = (rawJobOrExtracted && Array.isArray(rawJobOrExtracted.mandatory) && Array.isArray(rawJobOrExtracted.preferred))
+      ? rawJobOrExtracted
+      : extractJobCertifications(rawJobOrExtracted);
+
+    const candidateCertsFound = extractCertificationsFromText(candText);
+    const candMap = new Map();
+    candidateCertsFound.forEach(c => {
+      const prev = candMap.get(c.id);
+      if (!prev || (prev.status !== 'active' && c.status === 'active')) {
+        candMap.set(c.id, c);
+      }
+    });
+
+    const checkCertItem = (item) => {
+      const spec = CERTIFICATION_BY_ID.get(item.id);
+      const acceptable = [item.id, ...(item.allowHigher && spec && Array.isArray(spec.higherIds) ? spec.higherIds : [])];
+      let found = null;
+      for (const accId of acceptable) {
+        const hit = candMap.get(accId);
+        if (hit && hit.status === 'active') return { state: 'matched', hit };
+        if (hit && !found) found = hit;
+      }
+      if (found && found.status === 'in_progress') return { state: 'in_progress', hit: found };
+      if (found && found.status === 'expired') return { state: 'expired', hit: found };
+      return { state: 'missing', hit: null };
+    };
+
+    const matchedRequired = [];
+    const missingRequired = [];
+    const inProgressRequired = [];
+    const expiredRequired = [];
+    for (const req of extractedJobCerts.mandatory) {
+      const label = req.allowHigher ? `${req.shortLabel} or higher` : req.shortLabel;
+      const r = checkCertItem(req);
+      if (r.state === 'matched') matchedRequired.push(label);
+      else if (r.state === 'in_progress') inProgressRequired.push(label);
+      else if (r.state === 'expired') expiredRequired.push(label);
+      else missingRequired.push(label);
+    }
+
+    const matchedPreferred = [];
+    const missingPreferred = [];
+    for (const pref of extractedJobCerts.preferred) {
+      const label = pref.allowHigher ? `${pref.shortLabel} or higher` : pref.shortLabel;
+      const r = checkCertItem(pref);
+      if (r.state === 'matched') matchedPreferred.push(label);
+      else missingPreferred.push(label);
+    }
+
+    return {
+      required: extractedJobCerts.mandatory.map(c => c.allowHigher ? `${c.shortLabel} or higher` : c.shortLabel),
+      preferred: extractedJobCerts.preferred.map(c => c.allowHigher ? `${c.shortLabel} or higher` : c.shortLabel),
+      matchedRequired,
+      missingRequired,
+      inProgressRequired,
+      expiredRequired,
+      matchedPreferred,
+      missingPreferred,
+      candidateCertsFound,
+      isHardCertGap: missingRequired.length > 0
+    };
+  }
+
   /**
    * Matches Universal Search's exact active US direct-client filter:
    * excludes closed/expired/hold/bank, India roles, and InfoOrigin/4-digit duplicates.
    */
   function filterActiveDirectRequisitions(jobs) {
     if (!Array.isArray(jobs)) return [];
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = getUsEasternBusinessDate();
     const map = new Map();
 
     jobs.forEach((j) => {
@@ -3053,6 +3583,11 @@ ${plainSigPrefix}${finalSignatureText}`;
     convertOutreachTextToHtml,
     filterActiveDirectRequisitions,
     extractReqTableFields,
+    CERTIFICATION_REGISTRY,
+    buildSmartResumeSnippet,
+    extractCertificationsFromText,
+    extractJobCertifications,
+    evaluateCertificationMatch,
     normalizeJobDescription: JdRequirementParser.parseJobDescription.bind(JdRequirementParser),
     generateBooleanQueries,
     verifyAndClassifyResume: ResumeEvidenceExtractor.verifyAndClassify.bind(ResumeEvidenceExtractor),

@@ -117,27 +117,71 @@ function matchesLocationFilter(cand, rawQuery, cachedResumeText, stateWide = fal
   }).matches
 }
 
+function getUsEasternToday() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date())
+    return new Date(
+      parseInt(parts.find(p => p.type === 'year')?.value || '2026', 10),
+      parseInt(parts.find(p => p.type === 'month')?.value || '1', 10) - 1,
+      parseInt(parts.find(p => p.type === 'day')?.value || '1', 10)
+    )
+  } catch {
+    const d = new Date()
+    d.setHours(0, 0, 0, 0)
+    return d
+  }
+}
+
+function parseReqDeadlineLocal(rawVal, job = null) {
+  if (!rawVal) return null
+  const s = String(rawVal).trim()
+  let d = null
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  const us = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/)
+  if (iso) {
+    d = new Date(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10))
+  } else if (us) {
+    let yr = parseInt(us[3], 10)
+    if (yr < 100) yr += 2000
+    d = new Date(yr, parseInt(us[1], 10) - 1, parseInt(us[2], 10))
+  } else {
+    const parsed = new Date(s)
+    d = isNaN(parsed.getTime()) ? null : new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate())
+  }
+  if (!d || isNaN(d.getTime())) return null
+
+  // Recover vendor Dec -> Jan year-typo deadlines (e.g. "01/08/2026" on a Dec 2026 posting)
+  const postRaw = job?.post_date || job?.postDate || job?.postedDate || job?.createdAt
+  if (postRaw) {
+    const pd = new Date(postRaw)
+    if (!isNaN(pd.getTime()) && (pd.getTime() - d.getTime()) > 180 * 86400000) {
+      d.setFullYear(pd.getFullYear() + 1)
+    }
+  }
+  return d
+}
+
 // Check if a requisition is genuinely Open and Active (Filters out closed, cancelled, filled, expired, banked, on-hold jobs)
 export function isJobActive(job) {
   if (!job) return false
   const s = String(job.status || job.job_status || job.state || '').toLowerCase().trim()
   if (['closed', 'bank', 'banked', 'filled', 'cancelled', 'canceled', 'expired', 'hold', 'on hold', 'inactive', 'draft', 'archived', 'completed', 'close', 'cancel'].includes(s)) return false
   if (job.active === false || job.is_active === false || job.isOpen === false) return false
+  const today = getUsEasternToday()
   if (job.deadline) {
-    const d = new Date(job.deadline)
-    if (!isNaN(d.getTime())) {
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-      if (d < today) return false
-    }
+    const d = parseReqDeadlineLocal(job.deadline, job)
+    if (d && d < today) return false
   }
   if (job.description && typeof job.description === 'string') {
-    const m = job.description.match(/submission\s+deadline\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i)
+    const m = job.description.match(/submission\s+deadline\s*:\s*(\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})/i)
     if (m) {
-      const d = new Date(m[1])
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-      if (!isNaN(d.getTime()) && d < today) return false
+      const d = parseReqDeadlineLocal(m[1], job)
+      if (d && d < today) return false
     }
   }
   return true
@@ -1506,6 +1550,7 @@ export default function MonsterSourcingModule({
           matchingSkills: reqMatched,
           missingSkills: reqMissing,
           preferredSkills: prefMatched,
+          certificationMatch: raw.certificationMatch || null,
           strengths: raw.keyStrengths || raw.strengths || [],
           riskFactors: raw.riskFactors || [],
           screeningQuestions: raw.interviewQuestions || raw.screeningQuestions || [],
@@ -4790,7 +4835,46 @@ ${plainSignaturePrefix}${finalSignatureText}`
                         status: aiMatchCandidate.experience || '5+ Years',
                         tone: 'green',
                         detail: aiMatchResult.dimensions?.experience?.verdict || 'Seniority level evaluated'
-                      }
+                      },
+                      ...(() => {
+                        const cm = aiMatchResult.certificationMatch
+                        if (!cm) return []
+                        const reqList = cm.required || []
+                        const prefList = cm.preferred || []
+                        const foundList = (cm.candidateCertsFound || []).map(c => c.status === 'active' ? c.shortLabel : `${c.shortLabel} (${c.status.replace('_', ' ')})`)
+                        if (reqList.length === 0 && prefList.length === 0 && foundList.length === 0) return []
+                        if (reqList.length > 0) {
+                          const missing = cm.missingRequired || []
+                          const inProg = cm.inProgressRequired || []
+                          const expired = cm.expiredRequired || []
+                          const status = missing.length > 0
+                            ? `${cm.matchedRequired.length}/${reqList.length} Required`
+                            : (inProg.length > 0 || expired.length > 0 ? 'Verify Status' : 'All Required Met')
+                          const tone = missing.length > 0 ? 'amber' : (inProg.length > 0 || expired.length > 0 ? 'blue' : 'green')
+                          const parts = []
+                          if (cm.matchedRequired?.length) parts.push(`Matched: ${cm.matchedRequired.join(', ')}`)
+                          if (missing.length) parts.push(`Missing: ${missing.join(', ')}`)
+                          if (inProg.length) parts.push(`In Progress: ${inProg.join(', ')}`)
+                          if (expired.length) parts.push(`Expired: ${expired.join(', ')}`)
+                          if (foundList.length) parts.push(`On Resume: ${foundList.join(', ')}`)
+                          return [{ label: 'Certifications', status, tone, detail: parts.join(' · ') }]
+                        }
+                        if (prefList.length > 0) {
+                          const matchedPref = cm.matchedPreferred || []
+                          return [{
+                            label: 'Certifications',
+                            status: matchedPref.length > 0 ? `${matchedPref.length}/${prefList.length} Preferred` : 'Preferred Only',
+                            tone: matchedPref.length > 0 ? 'purple' : 'slate',
+                            detail: `Preferred: ${prefList.join(', ')}${foundList.length ? ` · On Resume: ${foundList.join(', ')}` : ''}`
+                          }]
+                        }
+                        return [{
+                          label: 'Certifications',
+                          status: `${foundList.length} Listed`,
+                          tone: 'slate',
+                          detail: `On Resume: ${foundList.join(', ')} (none mandated by JD)`
+                        }]
+                      })()
                     ]
                     const toneColors = {
                       green: { bg: '#ECFDF5', color: '#15803D', border: '#A7F3D0' },
