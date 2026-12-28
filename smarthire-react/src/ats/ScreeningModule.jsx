@@ -2207,7 +2207,7 @@ SmartHire Recruitment Team`
                             setQuestions(prev => [
                               ...prev,
                               {
-                                id: `q${prev.length + 1}`,
+                                id: `q_${Date.now()}_${prev.length + 1}`,
                                 text: `New Question ${prev.length + 1}`,
                                 description: 'Provide brief context for candidate.',
                                 allowedFormats: ['video', 'audio', 'text'],

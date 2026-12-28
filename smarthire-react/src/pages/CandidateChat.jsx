@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
+import {
+  createQuestionTranscriptController,
+  distributeTranscriptionToQuestions
+} from '../utils/screeningTranscriptHelpers.js'
 
 const API = '/api/screening'
 
@@ -66,13 +70,17 @@ export default function CandidateChat() {
   const [masterVideoBlob, setMasterVideoBlob] = useState(null)
   const [masterVideoUrl, setMasterVideoUrl] = useState(null)
   const [liveTranscript, setLiveTranscript] = useState('')
-  const [accumulatedTranscript, setAccumulatedTranscript] = useState('')
 
   // Question Markers within continuous recording:
   // Array of { questionId, questionIndex, questionText, startTime, endTime, duration, transcript }
   const [questionMarkers, setQuestionMarkers] = useState([])
   const currentQStartTimeRef = useRef(0)
   const markersRef = useRef([])
+  const isInterviewRecordingRef = useRef(false)
+  const recordingStartedAtRef = useRef(0)
+  const sessionSecondsRef = useRef(0)
+  const liveTranscriptRef = useRef('')
+  const transcriptCtrlRef = useRef(createQuestionTranscriptController())
 
   // Submitting States
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -446,11 +454,8 @@ export default function CandidateChat() {
       clearInterval(timerIntervalRef.current)
       timerIntervalRef.current = null
     }
-    if (speechRecognitionRef.current) {
-      try {
-        speechRecognitionRef.current.stop()
-      } catch (e) {}
-    }
+    isInterviewRecordingRef.current = false
+    stopSpeechRecognition()
   }
 
   // ─── 4. PROCTORING INFRACTION MONITORING (TAB SWITCH & BLUR) ───────────────
@@ -691,6 +696,96 @@ export default function CandidateChat() {
     }, 1000)
   }
 
+  const getElapsedRecordingSeconds = () => {
+    if (recordingStartedAtRef.current > 0) {
+      return Math.max(0, Math.floor((Date.now() - recordingStartedAtRef.current) / 1000))
+    }
+    return sessionSecondsRef.current
+  }
+
+  const stopSpeechRecognition = () => {
+    transcriptCtrlRef.current.invalidate()
+    const prevRec = speechRecognitionRef.current
+    speechRecognitionRef.current = null
+    if (prevRec) {
+      try {
+        prevRec.onresult = null
+        prevRec.onend = null
+        prevRec.onerror = null
+        prevRec.abort()
+      } catch (e) {
+        try { prevRec.stop() } catch (_) {}
+      }
+    }
+  }
+
+  const spawnSpeechRecognizer = (questionToken) => {
+    try {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
+      if (!SpeechRec || !isInterviewRecordingRef.current) return
+      if (questionToken !== transcriptCtrlRef.current.getCurrentToken()) return
+
+      const rec = new SpeechRec()
+      rec.continuous = true
+      rec.interimResults = true
+      rec.lang = 'en-US'
+
+      rec.onresult = (e) => {
+        if (questionToken !== transcriptCtrlRef.current.getCurrentToken() || !isInterviewRecordingRef.current) {
+          return
+        }
+        let finalBuf = ''
+        let interimBuf = ''
+        for (let i = 0; i < e.results.length; ++i) {
+          const piece = e.results[i]?.[0]?.transcript || ''
+          if (!piece) continue
+          if (e.results[i].isFinal) {
+            finalBuf += piece + ' '
+          } else {
+            interimBuf += piece
+          }
+        }
+        const combined = transcriptCtrlRef.current.applyResult(questionToken, finalBuf, interimBuf)
+        if (combined !== null) {
+          liveTranscriptRef.current = combined
+          setLiveTranscript(combined)
+        }
+      }
+
+      rec.onend = () => {
+        if (questionToken !== transcriptCtrlRef.current.getCurrentToken() || !isInterviewRecordingRef.current) {
+          return
+        }
+        transcriptCtrlRef.current.commitCurrentRun(questionToken)
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          try {
+            rec.start()
+          } catch (restartErr) {
+            spawnSpeechRecognizer(questionToken)
+          }
+        }
+      }
+
+      rec.onerror = (e) => {
+        if (questionToken !== transcriptCtrlRef.current.getCurrentToken()) return
+        console.warn('SpeechRecognition error:', e.error)
+      }
+
+      speechRecognitionRef.current = rec
+      rec.start()
+    } catch (srErr) {
+      console.warn('SpeechRecognition notice:', srErr)
+    }
+  }
+
+  const startSpeechRecognitionForCurrentQuestion = () => {
+    stopSpeechRecognition()
+    const newToken = transcriptCtrlRef.current.beginQuestion()
+    liveTranscriptRef.current = ''
+    setLiveTranscript('')
+    spawnSpeechRecognizer(newToken)
+  }
+
   // Start continuous recording that stays active across all questions
   const startContinuousRecording = async () => {
     try {
@@ -735,48 +830,22 @@ export default function CandidateChat() {
       }
 
       mediaRecorder.start(500)
+      isInterviewRecordingRef.current = true
+      recordingStartedAtRef.current = Date.now()
+      sessionSecondsRef.current = 0
       setIsRecording(true)
       setSessionSeconds(0)
       currentQStartTimeRef.current = 0
 
-      // Speech-to-Text transcription stream
-      try {
-        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
-        if (SpeechRec) {
-          const rec = new SpeechRec()
-          rec.continuous = true
-          rec.interimResults = true
-          rec.lang = 'en-US'
-          let accumulated = ''
-          rec.onresult = (e) => {
-            let interim = ''
-            for (let i = e.resultIndex; i < e.results.length; ++i) {
-              if (e.results[i].isFinal) {
-                accumulated += e.results[i][0].transcript + ' '
-              } else {
-                interim += e.results[i][0].transcript
-              }
-            }
-            setLiveTranscript((accumulated + interim).trim())
-          }
-          rec.onend = () => {
-            if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-              try { rec.start() } catch (e) {}
-            }
-          }
-          rec.onerror = (e) => {
-            console.warn('SpeechRecognition error:', e.error)
-          }
-          rec.start()
-          speechRecognitionRef.current = rec
-        }
-      } catch (srErr) {
-        console.warn('SpeechRecognition notice:', srErr)
-      }
+      // Start isolated per-question Speech-to-Text preview stream
+      startSpeechRecognitionForCurrentQuestion()
 
-      // Continuous Master Session Timer
+      // Continuous Master Session Timer synced to wall-clock recording start
+      if (timerIntervalRef.current) clearInterval(timerIntervalRef.current)
       timerIntervalRef.current = setInterval(() => {
-        setSessionSeconds(prev => prev + 1)
+        const elapsed = getElapsedRecordingSeconds()
+        sessionSecondsRef.current = elapsed
+        setSessionSeconds(elapsed)
       }, 1000)
     } catch (err) {
       console.error('Continuous recording error:', err)
@@ -789,17 +858,19 @@ export default function CandidateChat() {
     const currentQ = questions[currentQuestionIndex]
     if (!currentQ) return
 
-    const nowSeconds = sessionSeconds
+    const nowSeconds = getElapsedRecordingSeconds()
     const duration = Math.max(1, nowSeconds - currentQStartTimeRef.current)
 
     // Protection against accidental skip while scrolling / moving mouse:
     // If less than 6 seconds spent on the question, ask for confirmation
     if (duration < 6) {
       const confirmAdvance = window.confirm(
-        `⚠️ Quick Advance Notice:\nYou have only spent ${duration} second${duration === 1 ? '' : 's'} on Question ${currentQuestionIndex + 1}.\n\nAre you sure you finished answering this question and want to proceed to Question ${currentQuestionIndex + 2}? Click Cancel to continue your answer.`
+        `Quick Advance Notice:\nYou have only spent ${duration} second${duration === 1 ? '' : 's'} on Question ${currentQuestionIndex + 1}.\n\nAre you sure you finished answering this question and want to proceed to Question ${currentQuestionIndex + 2}? Click Cancel to continue your answer.`
       )
       if (!confirmAdvance) return
     }
+
+    const questionTranscript = (transcriptCtrlRef.current.getTranscript() || liveTranscriptRef.current || '').trim()
 
     const marker = {
       questionId: currentQ.id,
@@ -808,15 +879,19 @@ export default function CandidateChat() {
       startTime: currentQStartTimeRef.current,
       endTime: nowSeconds,
       duration: duration,
-      transcript: liveTranscript.trim()
+      transcript: questionTranscript,
+      transcriptSource: 'browser_speech'
     }
 
     markersRef.current.push(marker)
     setQuestionMarkers(prev => [...prev, marker])
     currentQStartTimeRef.current = nowSeconds
-    setLiveTranscript('')
+    sessionSecondsRef.current = nowSeconds
+    setSessionSeconds(nowSeconds)
 
     if (currentQuestionIndex < questions.length - 1) {
+      // Reset & restart isolated SpeechRecognition strictly for the next question
+      startSpeechRecognitionForCurrentQuestion()
       setCurrentQuestionIndex(prev => prev + 1)
     } else {
       // Finished all questions -> Stop continuous recording and proceed to review
@@ -834,11 +909,29 @@ export default function CandidateChat() {
     if (popped && typeof popped.startTime === 'number') {
       currentQStartTimeRef.current = popped.startTime
     }
+    if (isInterviewRecordingRef.current) {
+      startSpeechRecognitionForCurrentQuestion()
+    }
   }
 
   // Allow candidate to retake entire assessment from Step 4 if they missed a question
   const handleRetakeAssessment = async () => {
     if (!window.confirm('Retake Assessment?\n\nThis will reset your current recording and start a fresh continuous session so you can answer all questions completely. Are you sure?')) return
+
+    isInterviewRecordingRef.current = false
+    stopSpeechRecognition()
+    transcriptCtrlRef.current.resetAll()
+    liveTranscriptRef.current = ''
+    setLiveTranscript('')
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      try { mediaRecorderRef.current.stop() } catch (e) {}
+    }
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current)
+      timerIntervalRef.current = null
+    }
+    recordingStartedAtRef.current = 0
+    sessionSecondsRef.current = 0
 
     setMasterVideoBlob(null)
     setMasterVideoUrl(null)
@@ -867,6 +960,16 @@ export default function CandidateChat() {
 
   // Complete continuous interview session
   const finishContinuousInterview = (finalMarker) => {
+    const finalElapsed = getElapsedRecordingSeconds()
+    sessionSecondsRef.current = finalElapsed
+    setSessionSeconds(finalElapsed)
+    recordingStartedAtRef.current = 0
+    isInterviewRecordingRef.current = false
+
+    stopSpeechRecognition()
+    liveTranscriptRef.current = ''
+    setLiveTranscript('')
+
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.stop()
     }
@@ -875,10 +978,6 @@ export default function CandidateChat() {
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current)
       timerIntervalRef.current = null
-    }
-
-    if (speechRecognitionRef.current) {
-      try { speechRecognitionRef.current.stop() } catch (e) {}
     }
 
     // Exit full screen
@@ -925,20 +1024,9 @@ export default function CandidateChat() {
         const upData = await upRes.json()
         if (upData.success) {
           uploadedMediaUrl = upData.mediaUrl
-          // Distribute server Whisper transcription segments to markers
-          if (upData.segments && upData.segments.length > 0) {
-            markersRef.current.forEach(m => {
-              if (!m.transcript || m.transcript.trim() === '') {
-                const qSegs = upData.segments.filter(s => {
-                  const mid = (s.start + s.end) / 2
-                  return (mid >= m.startTime && mid <= (m.endTime || 99999)) ||
-                         (s.start >= m.startTime && s.start < (m.endTime || 99999))
-                })
-                if (qSegs.length > 0) {
-                  m.transcript = qSegs.map(s => s.text.trim()).join(' ').trim()
-                }
-              }
-            })
+          // Always prioritize accurate server Whisper segments over live browser Web Speech API text
+          if (Array.isArray(upData.segments) && upData.segments.length > 0 && markersRef.current.length > 0) {
+            distributeTranscriptionToQuestions(markersRef.current, upData.segments, upData.transcript || '')
           }
         } else {
           throw new Error(upData.message || 'Media upload rejected by server')
@@ -948,7 +1036,9 @@ export default function CandidateChat() {
       setSubmitProgress('Running AI Whisper transcription & proctoring evaluation...')
 
       // Format responses referencing the single master continuous video
-      const allMarkers = questionMarkers.length >= questions.length ? questionMarkers : (markersRef.current.length > 0 ? markersRef.current : questionMarkers)
+      const allMarkers = markersRef.current.length >= questions.length
+        ? markersRef.current
+        : (questionMarkers.length >= questions.length ? questionMarkers : (markersRef.current.length > 0 ? markersRef.current : questionMarkers))
       const formattedResponses = allMarkers.map(m => ({
         questionId: m.questionId,
         questionText: m.questionText,
@@ -957,7 +1047,8 @@ export default function CandidateChat() {
         startTime: m.startTime,
         endTime: m.endTime,
         duration: m.duration,
-        transcript: m.transcript
+        transcript: m.transcript,
+        ...(m.transcriptSource ? { transcriptSource: m.transcriptSource } : {})
       }))
 
       const payload = {

@@ -41,6 +41,11 @@ import {
   sanitizeCandidateSkills
 } from '../src/utils/sourcingSearchHelpers.js'
 import {
+  cleanWhisperSegments,
+  distributeTranscriptionToQuestions,
+  buildEvaluationFallbackTakeaway
+} from '../src/utils/screeningTranscriptHelpers.js'
+import {
   loadBlogsFromDisk,
   saveBlogsToDisk,
   getAllBlogs,
@@ -2586,6 +2591,34 @@ const uploadScreeningMedia = multer({
   limits: { fileSize: 500 * 1024 * 1024 }, // 500MB max
 })
 
+const pendingScreeningTranscriptions = new Map()
+const PENDING_TRANSCRIPTION_TTL_MS = 30 * 60 * 1000
+
+function cacheScreeningTranscription(mediaUrl, transcription) {
+  if (!mediaUrl || !transcription) return
+  const now = Date.now()
+  for (const [k, v] of pendingScreeningTranscriptions.entries()) {
+    if (now - v.createdAt > PENDING_TRANSCRIPTION_TTL_MS) {
+      pendingScreeningTranscriptions.delete(k)
+    }
+  }
+  pendingScreeningTranscriptions.set(path.basename(mediaUrl), {
+    text: transcription.text || null,
+    segments: Array.isArray(transcription.segments) ? transcription.segments : [],
+    createdAt: now
+  })
+}
+
+function consumeCachedScreeningTranscription(mediaUrl) {
+  if (!mediaUrl) return null
+  const key = path.basename(mediaUrl)
+  const entry = pendingScreeningTranscriptions.get(key)
+  if (!entry) return null
+  pendingScreeningTranscriptions.delete(key)
+  if (Date.now() - entry.createdAt > PENDING_TRANSCRIPTION_TTL_MS) return null
+  return { text: entry.text, segments: entry.segments }
+}
+
 // Transcribe audio/video using ffmpeg extraction + Groq Whisper API (verbose_json with timestamps)
 async function transcribeScreeningMediaFile(filePath) {
   const groqApiKey = process.env.GROQ_API_KEY
@@ -2605,7 +2638,7 @@ async function transcribeScreeningMediaFile(filePath) {
     if (isVideo) {
       const tmpAudioPath = path.resolve(os.tmpdir(), `audio_extract_${Date.now()}_${path.basename(filePath, path.extname(filePath))}.mp3`)
       try {
-        await execAsync(`ffmpeg -y -i "${filePath}" -vn -ar 16000 -ac 1 -b:a 64k "${tmpAudioPath}"`)
+        await execAsync(`ffmpeg -y -i "${filePath}" -vn -ar 16000 -ac 1 -b:a 48k "${tmpAudioPath}"`)
         if (fs.existsSync(tmpAudioPath) && fs.statSync(tmpAudioPath).size > 0) {
           audioToTranscribe = tmpAudioPath
           audioPathToClean = tmpAudioPath
@@ -2624,6 +2657,8 @@ async function transcribeScreeningMediaFile(filePath) {
     formData.append('file', blob, baseName)
     formData.append('model', 'whisper-large-v3-turbo')
     formData.append('response_format', 'verbose_json')
+    formData.append('language', 'en')
+    formData.append('prompt', 'Technical IT and software engineering screening interview transcript with acronyms, CLI commands, and networking or cloud terminology.')
 
     const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
       method: 'POST',
@@ -2640,12 +2675,15 @@ async function transcribeScreeningMediaFile(filePath) {
     }
 
     const data = await res.json()
-    const fullText = (data.text || '').trim()
-    const segments = Array.isArray(data.segments) ? data.segments : []
+    const rawSegments = Array.isArray(data.segments) ? data.segments : []
+    const cleanedSegments = cleanWhisperSegments(rawSegments)
+    const fullText = cleanedSegments.length > 0
+      ? cleanedSegments.map(s => s.text).join(' ').trim()
+      : (data.text || '').trim()
 
     return {
       text: fullText || null,
-      segments
+      segments: cleanedSegments
     }
   } catch (err) {
     console.warn('⚠️ Groq Whisper transcription error:', err.message)
@@ -2661,71 +2699,6 @@ async function transcribeScreeningMediaFile(filePath) {
 async function transcribeScreeningAudio(filePath) {
   const result = await transcribeScreeningMediaFile(filePath)
   return result.text
-}
-
-// Distribute timestamped transcription segments to individual question responses
-function distributeTranscriptionToQuestions(responses, segments = [], fullText = '') {
-  if (!Array.isArray(responses) || responses.length === 0) return responses
-
-  if (!segments || segments.length === 0) {
-    if (fullText && responses.length === 1) {
-      responses[0].transcript = fullText
-    }
-    return responses
-  }
-
-  responses.forEach((resp, idx) => {
-    const qStart = typeof resp.startTime === 'number' ? resp.startTime : null
-    let qEnd = typeof resp.endTime === 'number' ? resp.endTime : null
-
-    if (qStart !== null) {
-      if (qEnd === null || qEnd <= qStart) {
-        const nextQ = responses[idx + 1]
-        if (nextQ && typeof nextQ.startTime === 'number') {
-          qEnd = nextQ.startTime
-        } else {
-          qEnd = qStart + 180
-        }
-      }
-
-      // Collect segments overlapping with [qStart, qEnd]
-      const matchingSegments = segments.filter(seg => {
-        const segMid = (seg.start + seg.end) / 2
-        return (segMid >= qStart && segMid <= qEnd) ||
-               (seg.start >= qStart && seg.start < qEnd) ||
-               (seg.start <= qStart && seg.end > qStart + 2)
-      })
-
-      if (matchingSegments.length > 0) {
-        resp.transcript = matchingSegments.map(s => s.text.trim()).join(' ').trim()
-      }
-    }
-
-    // Replace old placeholder string if present
-    if (resp.transcript && resp.transcript.includes('Spoken answer captured during continuous interview')) {
-      resp.transcript = ''
-    }
-  })
-
-  // If some responses still have no transcript, assign fallback from fullText if available
-  const hasAnyTranscript = responses.some(r => r.transcript && r.transcript.trim().length > 0)
-  if (!hasAnyTranscript && fullText) {
-    if (responses.length === 1) {
-      responses[0].transcript = fullText
-    } else {
-      // Split fullText roughly across questions
-      const words = fullText.split(/\s+/)
-      const chunkSize = Math.max(1, Math.floor(words.length / responses.length))
-      responses.forEach((r, i) => {
-        if (!r.transcript || r.transcript.trim().length === 0) {
-          const slice = words.slice(i * chunkSize, (i + 1) * chunkSize)
-          if (slice.length > 0) r.transcript = slice.join(' ')
-        }
-      })
-    }
-  }
-
-  return responses
 }
 
 // Evaluate candidate screening responses against Job Requisition
@@ -2760,8 +2733,8 @@ Job Skills: ${(job?.skills || []).join(', ')}.
 Job Location: ${job?.location || 'Remote/US'}.
 
 Analyze the candidate's actual answers below carefully:
-1. Technical Relevance & Accuracy: Did the candidate mention real production architectures, tools, libraries, or frameworks matching the target role?
-2. Communication & Articulation: Fluency, structure, and professional tone.
+1. Technical Relevance & Accuracy: Evaluate EACH question independently against its corresponding transcript. Did the candidate mention real production architectures, tools, libraries, or frameworks matching the target role?
+2. Communication & Articulation: Fluency, structure, and professional tone. Note minor speech-to-text typos do not reflect candidate fluency.
 3. Candidate Fit: Practical experience and background depth.
 
 Output a clean JSON object with:
@@ -2773,7 +2746,7 @@ Output a clean JSON object with:
     "bullet point 2 on communication clarity and confidence",
     "bullet point 3 on experience, availability, and rate fit"
   ],
-  "keyTakeaways": "1-2 sentence executive summary for the hiring manager"
+  "keyTakeaways": "1-2 sentence executive summary for the hiring manager matching the score and recommendation"
 }`
 
     const userPrompt = `Candidate: ${candidateInfo?.name || 'Applicant'} (${candidateInfo?.email || ''})
@@ -2781,23 +2754,30 @@ ${answersSummary}`
 
     const raw = await callGroqAI(systemPrompt, userPrompt, true)
     const parsed = JSON.parse(raw)
+    const parsedScore = Number.isFinite(Number(parsed.aiScore)) ? Number(parsed.aiScore) : fallbackScore
+    const parsedRec = parsed.recommendation || 'Recommended'
+    const parsedSummary = Array.isArray(parsed.aiSummary) ? parsed.aiSummary : [parsed.aiSummary || 'Response evaluation completed.']
     return {
-      aiScore: parsed.aiScore || fallbackScore,
-      recommendation: parsed.recommendation || 'Recommended',
-      aiSummary: Array.isArray(parsed.aiSummary) ? parsed.aiSummary : [parsed.aiSummary || 'Clear response provided'],
-      keyTakeaways: parsed.keyTakeaways || 'Candidate completed all screening questions satisfactorily.'
+      aiScore: parsedScore,
+      recommendation: parsedRec,
+      aiSummary: parsedSummary,
+      keyTakeaways: (parsed.keyTakeaways && String(parsed.keyTakeaways).trim())
+        ? String(parsed.keyTakeaways).trim()
+        : buildEvaluationFallbackTakeaway(parsedRec, parsedScore, parsedSummary, responses.length)
     }
   } catch (err) {
     console.warn('⚠️ AI Evaluation fallback used:', err.message)
+    const fallbackRec = fallbackScore >= 80 ? 'Recommended' : 'Follow-up Needed'
+    const fallbackSummary = [
+      `Candidate completed ${responses.length} screening question${responses.length === 1 ? '' : 's'}.`,
+      `Evaluation used transcript length heuristic (~${totalWords} words) while automated AI analysis was unavailable.`,
+      `Direct recruiter review recommended for ${job?.title || 'this role'}.`
+    ]
     return {
       aiScore: fallbackScore,
-      recommendation: 'Recommended',
-      aiSummary: [
-        `Candidate successfully completed all ${responses.length} screening questions.`,
-        `Clear presentation and relevant technical domain alignment.`,
-        `Answers match requirements for ${job?.title || 'this role'}.`
-      ],
-      keyTakeaways: 'Candidate completed all screening questions satisfactorily and is ready for team review.'
+      recommendation: fallbackRec,
+      aiSummary: fallbackSummary,
+      keyTakeaways: buildEvaluationFallbackTakeaway(fallbackRec, fallbackScore, fallbackSummary, responses.length)
     }
   }
 }
@@ -8847,6 +8827,9 @@ app.post('/api/screening/:sessionId/upload-media', uploadScreeningMedia.single('
     let transcription = { text: null, segments: [] };
     try {
       transcription = await transcribeScreeningMediaFile(filePath);
+      if (transcription.segments.length > 0 || transcription.text) {
+        cacheScreeningTranscription(mediaUrl, transcription);
+      }
     } catch (tErr) {
       console.warn('Whisper transcription notice:', tErr.message);
     }
@@ -9285,10 +9268,15 @@ app.post('/api/screening/:sessionId/submit-response', async (req, res) => {
       location: session.jobLocation || 'Remote/US'
     };
 
-    // If responses are missing transcripts or contain placeholder, check if master media can be transcribed
+    // Always prioritize server-side Whisper transcription over browser Web Speech API text.
+    // Reuse the Whisper result already generated during /upload-media to avoid duplicate API calls.
     const masterMedia = req.body.masterMediaUrl || session.masterMediaUrl || (responses[0]?.mediaUrl);
-    const needsTranscription = responses.some(r => !r.transcript || r.transcript.includes('Spoken answer captured during continuous interview'));
-    if (needsTranscription && masterMedia) {
+    const allFromWhisper = Array.isArray(responses) && responses.length > 0 && responses.every(r => r.transcriptSource === 'whisper');
+    const cachedTrans = consumeCachedScreeningTranscription(masterMedia);
+
+    if (cachedTrans && ((cachedTrans.segments && cachedTrans.segments.length > 0) || cachedTrans.text)) {
+      distributeTranscriptionToQuestions(responses, cachedTrans.segments, cachedTrans.text);
+    } else if (!allFromWhisper && masterMedia) {
       const baseFilename = path.basename(masterMedia);
       const possiblePaths = [
         path.resolve(__dirname, 'uploads/screening', baseFilename),
@@ -9296,15 +9284,20 @@ app.post('/api/screening/:sessionId/submit-response', async (req, res) => {
         path.resolve('/home/ubuntu/smarthire/server/uploads/screening', baseFilename),
         path.resolve(__dirname, '../uploads/screening', baseFilename)
       ];
-      let foundPath = possiblePaths.find(p => fs.existsSync(p));
+      const foundPath = possiblePaths.find(p => fs.existsSync(p));
       if (foundPath) {
         try {
           const trans = await transcribeScreeningMediaFile(foundPath);
           distributeTranscriptionToQuestions(responses, trans.segments, trans.text);
         } catch (e) {
           console.warn('Backend auto-transcription on submit notice:', e.message);
+          distributeTranscriptionToQuestions(responses, [], '');
         }
+      } else {
+        distributeTranscriptionToQuestions(responses, [], '');
       }
+    } else if (!allFromWhisper) {
+      distributeTranscriptionToQuestions(responses, [], '');
     }
 
     // Run AI evaluation on candidate's answers
