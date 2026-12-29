@@ -36,6 +36,11 @@ import {
 } from './monsterRecruiterEngine.js'
 import SmartHireMatchingEngine from './matching_engine.cjs'
 import {
+  rankBatchCandidates,
+  suggestReqFromSubject,
+  detectCrossVendorDuplicates
+} from './bulkMatchHelpers.js'
+import {
   evaluateCandidateLocationMatch,
   evaluateBooleanQueryShared,
   sanitizeCandidateSkills
@@ -15324,30 +15329,39 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
 
       if (Array.isArray(liveEmails) && liveEmails.length > 0) {
         incomingHarvestedResumes = liveEmails.map((item) => {
+          const skills = Array.isArray(item.skills) ? item.skills : [];
+          const reqHint = suggestReqFromSubject(item.subject || '', skills, activeJobs);
           return {
             name: item.name || 'Candidate',
             email: item.email || '',
             phone: (item.phone && !item.phone.includes('555') && !item.phone.includes('010-0000') && !item.phone.includes('000-0000')) ? item.phone : '',
+            vendorName: item.vendorName || '',
+            vendorEmail: item.vendorEmail || '',
+            subject: item.subject || '',
             role: item.role || 'IT Specialist',
-            location: item.location || 'Remote / US',
-            skills: (item.skills && item.skills.length > 0) ? item.skills : ['Java', 'SQL', 'Cloud'],
-            experience: item.experience || '5+ Years',
-            source: item.isSpamRecovery ? `Yahoo Spam Folder (${item.name || item.email})` : `Yahoo Inbox (${item.name || item.email})`,
+            location: item.location || 'Not Specified',
+            skills,
+            experience: item.experience || 'Not Specified',
+            source: item.isSpamRecovery ? `Yahoo Spam Folder (${item.vendorName || item.name || item.email})` : `Yahoo Inbox (${item.vendorName || item.name || item.email})`,
             sourceCategory: item.isSpamRecovery ? 'email_spam' : 'email_inbox',
             isSpamRecovery: !!item.isSpamRecovery,
             folder: item.folder || (item.isSpamRecovery ? 'SPAM' : 'INBOX'),
-            suggestedReqId: null,
+            suggestedReqId: reqHint?.reqId || null,
+            suggestedReqTitle: reqHint?.title || null,
+            suggestedReqConfidence: reqHint?.confidence || null,
             targetReqId: null,
             matchScore: null,
-            matchedJobTitle: 'General Talent Pool',
-            matchedJobClient: 'Talent Pool',
+            matchedJobTitle: reqHint ? `${reqHint.title} (Suggested)` : 'General Talent Pool',
+            matchedJobClient: reqHint?.client || 'Talent Pool',
             matchedJobRate: null,
             resumeText: item.resumeText || '',
+            resumeHash: item.resumeHash || '',
+            needsManualReview: Boolean(item.needsManualReview),
             attachmentName: item.attachmentName || null,
             file: item.file || null,
             documents: item.documents || {},
             legalDocs: item.legalDocs || {},
-            visaStatus: item.visaStatus || 'US Citizen'
+            visaStatus: item.visaStatus || 'Not Specified'
           };
         });
       }
@@ -15365,11 +15379,14 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
   for (const item of eligiblePool) {
     const candEmail = String(item.email || '').toLowerCase().trim();
     const candName = String(item.name || '').toLowerCase().trim();
+    const candHash = String(item.resumeHash || '').trim();
     const isGeneric = !candName || ['candidate', 'applicant', 'consultant', 'general applicant'].includes(candName);
 
     const alreadyExists = (candidatesStore || []).some(c => {
       const cEmail = String(c.email || '').toLowerCase().trim();
       const cName = String(c.name || '').toLowerCase().trim();
+      const cHash = String(c.resumeHash || '').trim();
+      if (candHash && cHash && cHash === candHash) return true;
       if (candEmail && cEmail && cEmail === candEmail) return true;
       if (!isGeneric && cName && candName && cName === candName) return true;
       return false;
@@ -15384,6 +15401,9 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
         name: item.name,
         email: item.email,
         phone: item.phone,
+        vendorName: item.vendorName || '',
+        vendorEmail: item.vendorEmail || '',
+        subject: item.subject || '',
         role: item.role,
         location: item.location,
         skills: item.skills,
@@ -15399,20 +15419,24 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
         recruiter: cfg?.displayName || 'Omkesh',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        notes: item.isSpamRecovery 
-          ? `⚠️ RECOVERED FROM YAHOO SPAM FOLDER: Filtered out by email provider. Added to General Talent Pool.`
-          : `Ingested automatically from Yahoo inbox. Added to General Talent Pool.`,
+        notes: item.isSpamRecovery
+          ? `RECOVERED FROM YAHOO SPAM FOLDER: Filtered out by email provider.${item.suggestedReqTitle ? ` Suggested match: ${item.suggestedReqTitle}.` : ' Added to General Talent Pool.'}`
+          : `Ingested from Yahoo inbox.${item.suggestedReqTitle ? ` Suggested match: ${item.suggestedReqTitle}.` : ' Added to General Talent Pool.'}`,
+        suggestedReqId: item.suggestedReqId || null,
+        suggestedReqTitle: item.suggestedReqTitle || null,
         targetReqId: null,
         matchScore: null,
-        matchedJobTitle: 'General Talent Pool',
-        matchedJobClient: 'Talent Pool',
+        matchedJobTitle: item.matchedJobTitle || 'General Talent Pool',
+        matchedJobClient: item.matchedJobClient || 'Talent Pool',
         matchedJobRate: null,
         resumeText: item.resumeText || '',
+        resumeHash: item.resumeHash || '',
+        needsManualReview: Boolean(item.needsManualReview),
         attachmentName: item.attachmentName || null,
         file: item.file || null,
         documents: item.documents || {},
         legalDocs: item.legalDocs || {},
-        visaStatus: item.visaStatus || 'US Citizen'
+        visaStatus: item.visaStatus || 'Not Specified'
       };
 
       candidatesStore.unshift(newCand);
@@ -15631,7 +15655,7 @@ app.post('/api/recruiter/sync-email-resumes', express.json(), async (req, res) =
   isEmailSyncInProgress = true;
   emailSyncLockTimestamp = now;
   try {
-    const scanLimit = req.body.maxEmails ? parseInt(req.body.maxEmails) : 40;
+    const scanLimit = req.body.maxEmails ? Math.min(250, Math.max(10, parseInt(req.body.maxEmails, 10))) : 100;
     const result = await syncEmailResumesInternal(recruiterEmail, scanFolders, sendAutoAck, scanLimit);
     cleanupClosedRequisitionsFromCandidates();
     res.json({
@@ -15662,7 +15686,7 @@ setInterval(async () => {
     isEmailSyncInProgress = true;
     emailSyncLockTimestamp = now;
     console.log('\n⏰ [Auto-Harvester] Running scheduled 30-minute Yahoo Inbox & Spam sync...');
-    const result = await syncEmailResumesInternal('omkesh@coolsofttech.com', ['INBOX', 'SPAM'], false, 30);
+    const result = await syncEmailResumesInternal('omkesh@coolsofttech.com', ['INBOX', 'SPAM'], false, 60);
     cleanupClosedRequisitionsFromCandidates();
     if (result.ingestedCount > 0) {
       console.log(`✅ [Auto-Harvester] Successfully ingested ${result.ingestedCount} new resumes (${result.inboxCount} Inbox, ${result.spamCount} Spam)! Ingested candidates marked read in Yahoo.`);
@@ -17408,42 +17432,488 @@ app.post('/api/recruiter/ai-match-resume', express.json(), async (req, res) => {
   }
 });
 
-// Multi-Candidate Batch AI Match
+// Bounded in-memory TTL cache for Yahoo Keyword Email Sweeps (zero disk bloat until import)
+const emailSweepCache = new Map();
+const EMAIL_SWEEP_TTL_MS = 30 * 60 * 1000;
+const EMAIL_SWEEP_MAX_ENTRIES = 2;
+let isEmailSweepInProgress = false;
+
+function pruneEmailSweepCache() {
+  const now = Date.now();
+  for (const [key, entry] of emailSweepCache.entries()) {
+    if (!entry || (now - entry.createdAt > EMAIL_SWEEP_TTL_MS)) {
+      emailSweepCache.delete(key);
+    }
+  }
+  while (emailSweepCache.size > EMAIL_SWEEP_MAX_ENTRIES) {
+    const oldestKey = emailSweepCache.keys().next().value;
+    if (oldestKey) emailSweepCache.delete(oldestKey);
+    else break;
+  }
+}
+
+function hydrateCandidateFromStore(clientCand = {}) {
+  const cid = String(clientCand.id || clientCand.candidate_id || clientCand.canId || '').toLowerCase().trim();
+  const cem = String(clientCand.email || '').toLowerCase().trim();
+  const stored = (candidatesStore || []).find((c) => {
+    if (!c) return false;
+    const scid = String(c.id || c.candidate_id || c.canId || '').toLowerCase().trim();
+    const scem = String(c.email || '').toLowerCase().trim();
+    if (cid && scid && cid === scid) return true;
+    if (cem && cem !== '—' && scem && cem === scem) return true;
+    return false;
+  });
+  if (!stored) return clientCand;
+  const fullResume = String(
+    (clientCand.resumeText && clientCand.resumeText.length > 100)
+      ? clientCand.resumeText
+      : (stored.resumeText || stored.resume_text || stored.documents?.resume?.resumeText || clientCand.resumeText || '')
+  );
+  return {
+    ...stored,
+    ...clientCand,
+    id: stored.id || clientCand.id,
+    name: clientCand.name || stored.name,
+    skills: (Array.isArray(clientCand.skills) && clientCand.skills.length > 0) ? clientCand.skills : (stored.skills || []),
+    resumeText: fullResume,
+    visaStatus: clientCand.visaStatus || stored.visaStatus || 'Not Specified',
+    experience: clientCand.experience || stored.experience || 'Not Specified',
+    location: clientCand.location || stored.location || 'Not Specified',
+    vendorName: clientCand.vendorName || stored.vendorName || '',
+    vendorEmail: clientCand.vendorEmail || stored.vendorEmail || ''
+  };
+}
+
+function summarizeBatchResults(matches = []) {
+  const total = matches.length;
+  const strong = matches.filter((m) => m.score >= 85).length;
+  const good = matches.filter((m) => m.score >= 70 && m.score < 85).length;
+  const partial = matches.filter((m) => m.score >= 50 && m.score < 70).length;
+  const weak = matches.filter((m) => m.score < 50).length;
+  const eligible = matches.filter((m) => !m.isHardFailure).length;
+  const duplicates = matches.filter((m) => m.duplicateInfo?.isDuplicateInBatch || m.duplicateInfo?.alreadyInDb).length;
+  const avgScore = total > 0 ? Math.round(matches.reduce((sum, m) => sum + (m.score || 0), 0) / total) : 0;
+  return { total, strong, good, partial, weak, eligible, duplicates, avgScore };
+}
+
+// 2-Stage Multi-Candidate Batch AI Match
+// Stage 1: Instant local deterministic engine across up to 500 candidates (zero LLM cost).
+// Stage 2: Selective Groq deep AI enrichment ONLY for enrichIds / topN finalists (max 15).
 app.post('/api/recruiter/ai-match-batch', express.json({ limit: '10mb' }), async (req, res) => {
   try {
-    const { candidates, job, targetReqId } = req.body || {};
-    if (!Array.isArray(candidates) || candidates.length === 0) {
-      return res.status(400).json({ success: false, error: 'candidates array is required and must not be empty' });
+    const {
+      candidates = [],
+      candidateIds = [],
+      sweepId = '',
+      job,
+      targetReqId,
+      useDeepAi = false,
+      enrichTopN = 0,
+      enrichIds = []
+    } = req.body || {};
+
+    let inputList = [];
+    if (sweepId) {
+      pruneEmailSweepCache();
+      const cachedSweep = emailSweepCache.get(sweepId);
+      if (cachedSweep && cachedSweep.items) {
+        const wanted = Array.isArray(enrichIds) && enrichIds.length > 0
+          ? new Set(enrichIds.map((id) => String(id)))
+          : null;
+        for (const [itemId, it] of cachedSweep.items.entries()) {
+          if (wanted && !wanted.has(itemId) && !useDeepAi) continue;
+          inputList.push(it);
+        }
+        inputList = inputList.slice(0, 500);
+      }
+    }
+    if (inputList.length === 0 && Array.isArray(candidates) && candidates.length > 0) {
+      inputList = candidates.slice(0, 500).map(hydrateCandidateFromStore);
+    } else if (inputList.length === 0 && Array.isArray(candidateIds) && candidateIds.length > 0) {
+      const wanted = new Set(candidateIds.map((id) => String(id).toLowerCase().trim()));
+      inputList = (candidatesStore || []).filter((c) => {
+        if (!c) return false;
+        const cid = String(c.id || c.candidate_id || c.canId || '').toLowerCase().trim();
+        const cem = String(c.email || '').toLowerCase().trim();
+        return (cid && wanted.has(cid)) || (cem && wanted.has(cem));
+      }).slice(0, 500);
+    }
+
+    if (inputList.length === 0) {
+      return res.status(400).json({ success: false, error: 'Select at least one candidate to run batch matching.' });
     }
 
     let targetJob = job;
     if (!targetJob && targetReqId) {
       await loadJobsFromDisk();
-      targetJob = (jobsStore || []).find(j => String(j.id || j.reqId) === String(targetReqId));
+      const cleanReq = String(targetReqId).replace(/^J-/, '').replace(/^REQ-/, '').trim();
+      targetJob = (jobsStore || []).find((j) => {
+        const jid = String(j.id || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+        return jid === cleanReq;
+      });
     }
     if (!targetJob) {
-      targetJob = { title: 'Technical Specialist', skills: [] };
+      return res.status(400).json({ success: false, error: 'Target requisition is required for batch AI matching.' });
     }
 
-    // Process in concurrent pools of 4
-    const results = [];
-    const chunkSize = 4;
-    for (let i = 0; i < candidates.length; i += chunkSize) {
-      const slice = candidates.slice(i, i + chunkSize);
-      const batchPromises = slice.map(c => executeAiResumeMatch(c, targetJob));
-      const batchResults = await Promise.all(batchPromises);
-      results.push(...batchResults);
+    // Stage 1: Instant authoritative local engine ranking
+    const ranked = rankBatchCandidates({
+      candidates: inputList,
+      job: targetJob,
+      evaluateCandidateFn: computeDeterministicFit,
+      existingStore: sweepId ? (candidatesStore || []) : []
+    });
+
+    // Stage 2: Selective Deep AI (Groq) enrichment ONLY for requested finalists (capped at 15)
+    let enrichedCount = 0;
+    if (useDeepAi && (enrichTopN > 0 || (Array.isArray(enrichIds) && enrichIds.length > 0))) {
+      const wantedEnrich = new Set((enrichIds || []).map((id) => String(id)));
+      const targets = ranked.filter((row, idx) => {
+        if (wantedEnrich.size > 0) return wantedEnrich.has(row.itemId) || wantedEnrich.has(String(row.candidateId || ''));
+        return idx < Math.min(15, parseInt(enrichTopN, 10) || 0);
+      }).slice(0, 15);
+
+      const candByItemId = new Map();
+      inputList.forEach((c, idx) => {
+        const key = String(c.itemId || c.id || c.candidate_id || `row-${idx}`);
+        candByItemId.set(key, c);
+      });
+
+      const poolSize = 3;
+      for (let i = 0; i < targets.length; i += poolSize) {
+        const slice = targets.slice(i, i + poolSize);
+        await Promise.all(slice.map(async (row) => {
+          const orig = candByItemId.get(row.itemId) || row;
+          try {
+            const deep = await executeAiResumeMatch(orig, targetJob);
+            if (deep) {
+              row.recommendationExplanation = deep.recommendationExplanation || row.recommendationExplanation;
+              row.strengths = Array.isArray(deep.strengths) && deep.strengths.length > 0 ? deep.strengths : row.strengths;
+              row.gaps = Array.isArray(deep.gaps) && deep.gaps.length > 0 ? deep.gaps : row.gaps;
+              row.interviewQuestions = Array.isArray(deep.interviewQuestions) && deep.interviewQuestions.length > 0 ? deep.interviewQuestions : row.interviewQuestions;
+              row.experienceAndCertifications = deep.experienceAndCertifications || row.experienceAndCertifications;
+              row.source = deep.source || row.source;
+              row.aiEnriched = String(deep.source || '').startsWith('ai_groq');
+              enrichedCount++;
+            }
+          } catch (_) {}
+        }));
+      }
     }
 
+    const reqIdClean = String(targetJob.id || targetJob.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
     return res.json({
       success: true,
-      totalMatched: results.length,
-      jobTitle: targetJob.title || targetJob.positionTitle,
-      matches: results
+      stage: enrichedCount > 0 ? 'deep_enriched' : 'deterministic_ranked',
+      enrichedCount,
+      totalMatched: ranked.length,
+      jobId: reqIdClean,
+      jobTitle: targetJob.title || targetJob.positionTitle || 'Requisition',
+      jobClient: targetJob.client || targetJob.customer || 'Direct Client',
+      jobLocation: targetJob.location || 'US',
+      jobSkillsCount: Array.isArray(targetJob.skills) ? targetJob.skills.length : 0,
+      summary: summarizeBatchResults(ranked),
+      matches: ranked
     });
   } catch (err) {
     console.error('[AiMatchBatchAPI] error:', err);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/recruiter/email-sweep
+// Preview-first Yahoo IMAP keyword sweep. Parses attachments in memory (zero disk bloat) and optionally ranks against targetReqId.
+app.post('/api/recruiter/email-sweep', express.json(), async (req, res) => {
+  if (isEmailSweepInProgress) {
+    return res.status(409).json({
+      success: false,
+      inProgress: true,
+      error: 'A Yahoo email sweep is already running. Please wait a few seconds for it to finish.'
+    });
+  }
+
+  const {
+    recruiterEmail = 'omkesh@coolsofttech.com',
+    keyword = '',
+    sinceDays = 7,
+    folders = ['INBOX', 'SPAM'],
+    maxEmails = 100,
+    targetReqId = ''
+  } = req.body || {};
+
+  const cfg = emailConfigsStore[recruiterEmail] || emailConfigsStore['omkesh@coolsofttech.com'] || {};
+  const imapHost = (cfg.imapHost && !cfg.imapHost.includes('bizmail'))
+    ? cfg.imapHost
+    : ((process.env.IMAP_HOST && !process.env.IMAP_HOST.includes('bizmail')) ? process.env.IMAP_HOST : 'imap.mail.yahoo.com');
+  const imapPort = parseInt(cfg.imapPort || process.env.IMAP_PORT || '993', 10);
+  const imapUser = cfg.fromEmail || recruiterEmail || process.env.EMAIL_USER || 'omkesh@coolsofttech.com';
+  const imapPass = (cfg.appPassword || process.env.EMAIL_PASS || process.env.IMAP_PASS || '').replace(/\s+/g, '');
+
+  if (!imapPass) {
+    return res.status(400).json({
+      success: false,
+      error: 'Yahoo IMAP App Password is not configured. Configure it in Email Settings first.'
+    });
+  }
+
+  isEmailSweepInProgress = true;
+  try {
+    const { sweepResumesFromIMAP } = await import('./jobs-ingestion/email-imap-scraper.js');
+    const sweepRes = await sweepResumesFromIMAP({
+      host: imapHost,
+      port: imapPort,
+      user: imapUser,
+      password: imapPass,
+      folders: Array.isArray(folders) && folders.length > 0 ? folders : ['INBOX', 'SPAM'],
+      keyword,
+      sinceDays,
+      maxEmails
+    });
+
+    await loadJobsFromDisk();
+    const activeJobs = (jobsStore || []).filter(isJobActiveAndOpen);
+    const cleanReq = String(targetReqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+    const targetJob = cleanReq
+      ? activeJobs.find((j) => String(j.id || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim() === cleanReq)
+      : null;
+
+    // Strip large binary buffers before sending JSON; keep them in bounded server TTL cache
+    const sweepId = `sw-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
+    const itemById = new Map();
+    const cleanItems = (sweepRes.items || []).map((item) => {
+      const reqHint = suggestReqFromSubject(item.subject || '', item.skills || [], activeJobs);
+      const enrichedItem = {
+        ...item,
+        suggestedReqId: reqHint?.reqId || null,
+        suggestedReqTitle: reqHint?.title || null,
+        suggestedReqConfidence: reqHint?.confidence || null
+      };
+      itemById.set(item.itemId, enrichedItem);
+      return enrichedItem;
+    });
+
+    pruneEmailSweepCache();
+    emailSweepCache.set(sweepId, {
+      createdAt: Date.now(),
+      recruiterEmail: imapUser,
+      targetReqId: cleanReq || null,
+      items: itemById,
+      attachmentBuffers: sweepRes.attachmentBuffers || new Map()
+    });
+
+    let matches = [];
+    if (targetJob && cleanItems.length > 0) {
+      matches = rankBatchCandidates({
+        candidates: cleanItems,
+        job: targetJob,
+        evaluateCandidateFn: computeDeterministicFit,
+        existingStore: candidatesStore || []
+      });
+    } else {
+      const dupFlags = detectCrossVendorDuplicates(cleanItems, candidatesStore || []);
+      matches = cleanItems.map((it, idx) => ({
+        itemId: it.itemId,
+        candidateId: null,
+        name: it.name,
+        email: it.email,
+        phone: it.phone,
+        vendorName: it.vendorName,
+        vendorEmail: it.vendorEmail,
+        role: it.role,
+        location: it.location,
+        visaStatus: it.visaStatus,
+        experience: it.experience,
+        experienceYears: 0,
+        date: it.date,
+        folder: it.folder,
+        isSpamRecovery: Boolean(it.isSpamRecovery),
+        subject: it.subject,
+        attachmentName: it.attachmentName,
+        resumeHash: it.resumeHash,
+        resumeTextLength: (it.resumeText || '').length,
+        needsManualReview: Boolean(it.needsManualReview),
+        skills: it.skills || [],
+        suggestedReqId: it.suggestedReqId,
+        suggestedReqTitle: it.suggestedReqTitle,
+        score: null,
+        fitCategory: 'Unranked',
+        verdict: 'Select Requisition to Rank',
+        color: '#64748B',
+        recommendation: 'Review Skills',
+        recommendationExplanation: 'Select a target requisition to compute instant match scores and hard eligibility gates.',
+        eligibilityStatus: 'Pending Requisition',
+        eligibilityNotes: '',
+        isHardFailure: false,
+        matchingSkills: [],
+        partialSkills: [],
+        missingSkills: [],
+        skillsMatchTable: [],
+        strengths: [],
+        gaps: [],
+        interviewQuestions: [],
+        aiEnriched: false,
+        duplicateInfo: dupFlags[idx]
+      }));
+    }
+
+    // Omit raw resumeText from HTTP payload to keep response lightweight & snappy
+    return res.json({
+      success: true,
+      sweepId,
+      stats: sweepRes.stats,
+      jobId: targetJob ? cleanReq : null,
+      jobTitle: targetJob ? (targetJob.title || targetJob.positionTitle) : null,
+      jobClient: targetJob ? (targetJob.client || targetJob.customer || 'Direct Client') : null,
+      summary: targetJob ? summarizeBatchResults(matches) : {
+        total: matches.length,
+        strong: 0, good: 0, partial: 0, weak: 0,
+        eligible: matches.length,
+        duplicates: matches.filter((m) => m.duplicateInfo?.isDuplicateInBatch || m.duplicateInfo?.alreadyInDb).length,
+        avgScore: 0
+      },
+      matches
+    });
+  } catch (err) {
+    console.error('[EmailSweepAPI] error:', err);
+    return res.status(500).json({ success: false, error: `Yahoo sweep failed: ${err.message}` });
+  } finally {
+    isEmailSweepInProgress = false;
+  }
+});
+
+// POST /api/recruiter/email-sweep/import
+// Saves ONLY recruiter-selected swept emails & writes their attachments safely by SHA-256 hash.
+app.post('/api/recruiter/email-sweep/import', express.json(), async (req, res) => {
+  try {
+    const { sweepId, itemIds = [], targetReqId = '', scoreMap = {} } = req.body || {};
+    pruneEmailSweepCache();
+    const cached = emailSweepCache.get(sweepId);
+    if (!cached) {
+      return res.status(404).json({ success: false, error: 'Sweep session expired. Please run the Yahoo sweep again.' });
+    }
+    if (!Array.isArray(itemIds) || itemIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'Select at least one swept resume to import.' });
+    }
+
+    const { persistSweptAttachment } = await import('./jobs-ingestion/email-imap-scraper.js');
+    const cleanReq = String(targetReqId || cached.targetReqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+    const targetJob = cleanReq
+      ? (jobsStore || []).find((j) => String(j.id || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim() === cleanReq)
+      : null;
+
+    const imported = [];
+    let skippedDuplicates = 0;
+
+    for (const id of itemIds) {
+      const item = cached.items.get(id);
+      if (!item) continue;
+
+      const candEmail = String(item.email || '').toLowerCase().trim();
+      const candName = String(item.name || '').toLowerCase().trim();
+      const candHash = String(item.resumeHash || '').trim();
+      const isGeneric = !candName || ['candidate', 'applicant', 'consultant', 'general applicant'].includes(candName);
+
+      const exists = (candidatesStore || []).some((c) => {
+        const cEmail = String(c.email || '').toLowerCase().trim();
+        const cName = String(c.name || '').toLowerCase().trim();
+        const cHash = String(c.resumeHash || '').trim();
+        if (candHash && cHash && cHash === candHash) return true;
+        if (candEmail && cEmail && cEmail === candEmail) return true;
+        if (!isGeneric && cName && candName && cName === candName) return true;
+        return false;
+      });
+      if (exists) {
+        skippedDuplicates++;
+        continue;
+      }
+
+      // Persist attachment file ONLY now (content-hash deduped)
+      let fileObj = item.file || null;
+      const docsCopy = { ...(item.documents || {}) };
+      const bufEntry = cached.attachmentBuffers.get(id);
+      if (bufEntry && bufEntry.buffer) {
+        const saved = persistSweptAttachment({
+          buffer: bufEntry.buffer,
+          filename: bufEntry.filename,
+          contentType: bufEntry.contentType
+        });
+        fileObj = {
+          ...(fileObj || {}),
+          original_name: bufEntry.filename,
+          stored_name: saved.safeName,
+          local_path: saved.storageUrl
+        };
+        if (docsCopy.resume) {
+          docsCopy.resume = { ...docsCopy.resume, storageUrl: saved.storageUrl, status: 'Uploaded' };
+        }
+      }
+
+      const nowMs = Date.now();
+      const candId = `cand-sweep-${nowMs}-${Math.floor(Math.random() * 900 + 100)}`;
+      const matchedScore = typeof scoreMap[id] === 'number' ? scoreMap[id] : null;
+      const newCand = {
+        id: candId,
+        candidate_id: candId,
+        name: item.name,
+        email: item.email,
+        phone: item.phone,
+        vendorName: item.vendorName || '',
+        vendorEmail: item.vendorEmail || '',
+        subject: item.subject || '',
+        role: item.role,
+        location: item.location || 'Not Specified',
+        skills: Array.isArray(item.skills) ? item.skills : [],
+        experience: item.experience || 'Not Specified',
+        visaStatus: item.visaStatus || 'Not Specified',
+        status: 'New',
+        source: item.isSpamRecovery
+          ? `Yahoo Sweep · Spam (${item.vendorName || item.vendorEmail || 'Vendor'})`
+          : `Yahoo Sweep · Inbox (${item.vendorName || item.vendorEmail || 'Vendor'})`,
+        sourceCategory: item.isSpamRecovery ? 'email_spam' : 'email_inbox',
+        isSpamRecovery: Boolean(item.isSpamRecovery),
+        folder: item.folder || 'INBOX',
+        recruiterEmail: cached.recruiterEmail || 'omkesh@coolsofttech.com',
+        recruiterName: emailConfigsStore[cached.recruiterEmail]?.displayName || 'Omkesh',
+        assignedBy: emailConfigsStore[cached.recruiterEmail]?.displayName || 'Omkesh',
+        recruiter: emailConfigsStore[cached.recruiterEmail]?.displayName || 'Omkesh',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        notes: `Imported via Yahoo Email Sweep${item.subject ? ` ("${item.subject}")` : ''}.${targetJob ? ` Ranked for Req #${cleanReq}.` : ''}`,
+        suggestedReqId: item.suggestedReqId || (targetJob ? cleanReq : null),
+        suggestedReqTitle: item.suggestedReqTitle || (targetJob ? targetJob.title : null),
+        targetReqId: targetJob ? cleanReq : null,
+        matchScore: matchedScore,
+        matchedJobTitle: targetJob ? (targetJob.title || targetJob.positionTitle) : (item.suggestedReqTitle ? `${item.suggestedReqTitle} (Suggested)` : 'General Talent Pool'),
+        matchedJobClient: targetJob ? (targetJob.client || targetJob.customer || 'Direct Client') : 'Talent Pool',
+        matchedJobRate: targetJob?.rate || null,
+        resumeText: item.resumeText || '',
+        resumeHash: item.resumeHash || '',
+        needsManualReview: Boolean(item.needsManualReview),
+        attachmentName: item.attachmentName || null,
+        file: fileObj,
+        documents: docsCopy,
+        legalDocs: docsCopy
+      };
+
+      candidatesStore.unshift(newCand);
+      imported.push(newCand);
+      saveCandidateToFirestore(newCand).catch(() => {});
+    }
+
+    if (imported.length > 0) saveCandidatesToDisk();
+
+    return res.json({
+      success: true,
+      importedCount: imported.length,
+      skippedDuplicates,
+      message: imported.length > 0
+        ? `Imported ${imported.length} candidate(s) into Candidate Database${skippedDuplicates > 0 ? ` (${skippedDuplicates} duplicate(s) skipped)` : ''}.`
+        : `No new candidates added (${skippedDuplicates} already in database).`,
+      candidates: imported
+    });
+  } catch (err) {
+    console.error('[EmailSweepImportAPI] error:', err);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 

@@ -4,6 +4,7 @@ import { saveMessageFirestore, getMessagesFirestore, saveRequisitionCandidates, 
 import { autoSendJobDescriptionToCandidate } from '../utils/autoSendJdHelper'
 import LinkedInVerificationModal from '../components/LinkedInVerificationModal'
 import CandidateComparisonModal from '../components/CandidateComparisonModal'
+import BulkAiMatchAndSweepModal from '../components/BulkAiMatchAndSweepModal'
 import BlogAutomationModal from '../components/BlogAutomationModal'
 import SmartHireAiAgent, { IconGeminiSparkle } from '../components/SmartHireAiAgent'
 import MonsterSourcingModule, { IconMonster } from '../ats/MonsterSourcingModule'
@@ -2511,6 +2512,8 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
   const [viewedCandidateIds, setViewedCandidateIds] = useState(() => new Set(['cand-anmol-garg', 'cand-muhammad-zahid']))
   const [favoriteCandidateIds, setFavoriteCandidateIds] = useState(() => new Set())
   const [selectedCardIds, setSelectedCardIds] = useState(() => new Set())
+  const [showBulkAiModal, setShowBulkAiModal] = useState(false)
+  const [bulkAiInitialMode, setBulkAiInitialMode] = useState('batch')
 
   // Candidates View Mode: 'card' (Candidate Card / Split View) or 'table' (Database Table View)
   const [inboxSubMode, setInboxSubMode] = useState('table')
@@ -11480,6 +11483,34 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                         </button>
                       )}
 
+                      {/* Bulk AI Match Selected Button (2-Stage Engine) */}
+                      <button
+                        type="button"
+                        onClick={() => { setBulkAiInitialMode('batch'); setShowBulkAiModal(true) }}
+                        style={{
+                          background: 'linear-gradient(135deg, #2563EB 0%, #4F46E5 100%)',
+                          color: '#FFF',
+                          border: 'none',
+                          borderRadius: 6,
+                          padding: '4px 12px',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          boxShadow: '0 2px 6px rgba(37, 99, 235, 0.28)'
+                        }}
+                        title="Run 2-Stage Bulk AI Match across selected candidates"
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                          <polyline points="2 17 12 22 22 17" />
+                          <polyline points="2 12 12 17 22 12" />
+                        </svg>
+                        <span>Bulk AI Match ({selectedCardIds.size})</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={handleBulkDelete}
@@ -11501,6 +11532,61 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
                       </button>
                     </div>
                   )}
+
+                  {/* Bulk AI Match & Yahoo Email Sweep Command Center Triggers */}
+                  <button
+                    type="button"
+                    onClick={() => { setBulkAiInitialMode('batch'); setShowBulkAiModal(true) }}
+                    style={{
+                      background: isLight ? 'linear-gradient(135deg, #0F172A 0%, #1E293B 100%)' : 'linear-gradient(135deg, #2563EB 0%, #4F46E5 100%)',
+                      border: '1px solid #334155',
+                      color: '#F8FAFC',
+                      borderRadius: 6,
+                      padding: '4px 11px',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5
+                    }}
+                    title="Open Bulk AI Match Command Center for filtered candidates"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                      <polyline points="2 17 12 22 22 17" />
+                      <polyline points="2 12 12 17 22 12" />
+                    </svg>
+                    <span>Bulk AI Match</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => { setBulkAiInitialMode('sweep'); setShowBulkAiModal(true) }}
+                    style={{
+                      backgroundColor: isLight ? '#EEF2FF' : 'rgba(79, 70, 229, 0.2)',
+                      border: `1px solid ${isLight ? '#C7D2FE' : 'rgba(129, 140, 248, 0.45)'}`,
+                      color: isLight ? '#4338CA' : '#C7D2FE',
+                      borderRadius: 6,
+                      padding: '4px 11px',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5
+                    }}
+                    title="Live keyword sweep across Yahoo Inbox & Spam without bloating disk"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M19.07 4.93A10 10 0 0 0 6.99 3.34" />
+                      <path d="M2.29 9.62A10 10 0 1 0 21.31 8.35" />
+                      <path d="M16.24 7.76A6 6 0 1 0 8.23 16.67" />
+                      <circle cx="12" cy="12" r="2" />
+                      <path d="m13.41 10.59 5.66-5.66" />
+                    </svg>
+                    <span>Yahoo Email Sweep</span>
+                  </button>
 
                   {/* 1-Click Fast Compare All Filtered/Applied Candidates */}
                   {filteredCandidates.length >= 2 && selectedCardIds.size === 0 && (
@@ -15637,6 +15723,33 @@ export default function RecruiterInbox({ defaultViewMode, defaultTableCategory }
         }}
         onDownloadResume={(cand) => {
           if (cand) handleCandidateResumeDownload(cand)
+        }}
+      />
+
+      {/* ─── FUTURISTIC 2-STAGE BULK AI MATCH & YAHOO EMAIL SWEEP COMMAND CENTER ─── */}
+      <BulkAiMatchAndSweepModal
+        isOpen={showBulkAiModal}
+        onClose={() => setShowBulkAiModal(false)}
+        initialMode={bulkAiInitialMode}
+        candidatesPool={filteredCandidates}
+        selectedCandidateIds={selectedCardIds}
+        openJobs={openJobsList}
+        defaultReqId={streamReqFilter !== 'all' ? streamReqFilter : ''}
+        recruiterEmail={currentUser?.email || 'omkesh@coolsofttech.com'}
+        isLight={isLight}
+        onImportedCandidates={async (importedList) => {
+          setEmailSyncToast(`Imported ${importedList.length} candidate(s) from Yahoo Email Sweep.`)
+          setTimeout(() => setEmailSyncToast(''), 5000)
+          if (typeof fetchStreamCandidates === 'function') await fetchStreamCandidates()
+        }}
+        onOpenCandidate={(candId) => {
+          const hit = (roleScopedCandidates || []).find((c) => c && (String(c.id) === String(candId) || String(c.candidate_id) === String(candId)))
+          if (hit) {
+            setSelectedCandidate(hit)
+            setShowBulkAiModal(false)
+            setInboxSubMode('card')
+            setActiveTobuTab('resume')
+          }
         }}
       />
 
