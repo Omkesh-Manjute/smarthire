@@ -664,19 +664,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const location = selectedJob ? (selectedJob.location || selectedJob.city || '') : '';
 
     if (activeTab && activeTab.url && activeTab.url.includes('dice.com')) {
-      sendAutoFillMessage(activeTab.id, title, query, location);
+      sendAutoFillMessage(activeTab.id, title, query, location, 30);
     } else {
       const encodedQ = encodeURIComponent(query);
       const encodedL = encodeURIComponent(location);
-      chrome.tabs.create({ url: `https://www.dice.com/employer/talent-search?q=${encodedQ}&location=${encodedL}` });
+      chrome.tabs.create({ url: `https://www.dice.com/employers/talent-search/search?q=${encodedQ}&location=${encodedL}` });
     }
   });
 
-  function sendAutoFillMessage(tabId, title, query, location) {
-    chrome.tabs.sendMessage(tabId, { action: 'AUTO_FILL_SEARCH', title, skillsQuery: query, query, location }, (response) => {
+  function sendAutoFillMessage(tabId, title, query, location, maxAgeDays = 30) {
+    chrome.tabs.sendMessage(tabId, { action: 'AUTO_FILL_SEARCH', title, skillsQuery: query, query, location, maxAgeDays }, (response) => {
       if (chrome.runtime.lastError) {
         console.warn('Could not message tab, injecting fallback scripts...');
-        injectScriptsAndAutoFill(tabId, title, query, location);
+        injectScriptsAndAutoFill(tabId, title, query, location, maxAgeDays);
       } else if (response && response.success) {
         scrapeNotice.innerText = response.message || 'Search criteria injected into active tab!';
       }
@@ -748,7 +748,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  async function injectScriptsAndAutoFill(tabId, title, query, location) {
+  async function injectScriptsAndAutoFill(tabId, title, query, location, maxAgeDays = 30) {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['content_common.js'] });
       if (activeTab.url.includes('monster.com')) {
@@ -756,7 +756,7 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (activeTab.url.includes('dice.com')) {
         await chrome.scripting.executeScript({ target: { tabId }, files: ['content_dice.js'] });
       }
-      chrome.tabs.sendMessage(tabId, { action: 'AUTO_FILL_SEARCH', title, skillsQuery: query, query, location });
+      chrome.tabs.sendMessage(tabId, { action: 'AUTO_FILL_SEARCH', title, skillsQuery: query, query, location, maxAgeDays });
     } catch (e) {
       console.warn('Auto fill injection err:', e);
     }

@@ -58,10 +58,15 @@
     extractPhones(text) {
       if (!text) return [];
       const matches = [];
-      // Handles (123) 456-7890, 123-456-7890, 123.456.7890, +1 123 456 7890, 1234567890
-      const phoneRegex = /(?:\+?1[-.\s]?)?(?:\(?([2-9]\d{2})\)?[-.\s]?([0-9]{3})[-.\s]?([0-9]{4}))\b/g;
+      // Handles (123) 456-7890, 123-456-7890, 123.456.7890, en-dash/em-dash, NBSP, /, +1 123 456 7890, 1234567890
+      // Rejects bare 11+ digit timestamps/IDs, 555-01xx dummy numbers, and toll-free helpdesk numbers
+      const phoneRegex = /(?<!\d)(?:\+?1[-.\s\u2010-\u2015\u00a0]?)?(?:\(?([2-9]\d{2})\)?[-.\s\u2010-\u2015/\u00a0]?([0-9]{3})[-.\s\u2010-\u2015/\u00a0]?([0-9]{4}))(?!\d)/g;
+      const tollFree = new Set(['800', '888', '877', '866', '855', '844', '833']);
       let m;
       while ((m = phoneRegex.exec(text)) !== null) {
+        const raw = m[0];
+        if (/^1\d{10}$/.test(raw)) continue;
+        if (tollFree.has(m[1])) continue;
         const cleaned = `(${m[1]}) ${m[2]}-${m[3]}`;
         // Skip dummy 555-0100 to 555-0199 test numbers and duplicates
         if (!cleaned.includes('555-01') && !matches.includes(cleaned)) {
@@ -102,17 +107,17 @@
     },
 
     // Extract personal candidate email from authentic resume or text, strictly excluding recruiter/system domains
+    // and always preferring personal/direct emails over Dice relay (*.dice.com) addresses
     extractCandidateEmail(text) {
       if (!text || text.length < 8) return '';
-      const headerSlice = text.slice(0, 3000);
-      let fEmails = this.extractEmails(headerSlice);
-      if (!fEmails || fEmails.length === 0) {
-        fEmails = this.extractEmails(text);
-      }
-      if (!fEmails || fEmails.length === 0) return '';
-
-      // Strict blacklisting of recruiter/corporate domains
-      const clean = fEmails.filter(e => {
+      const isDiceRelay = (e) => /@([a-z0-9-]+\.)*dice\.com$/i.test(String(e || '').trim());
+      const isPersonalEmail = (e) => {
+        const l = String(e || '').toLowerCase();
+        if (isDiceRelay(l)) return false;
+        return /@(gmail|googlemail|yahoo|ymail|rocketmail|hotmail|outlook|live|msn|icloud|me|mac|aol|protonmail|proton|zoho|gmx|mail|rediffmail|comcast|verizon|att|sbcglobal|cox|charter)\.(com|net|org|in|me|io|co\.[a-z]{2}|com\.[a-z]{2})$/i.test(l) ||
+               l.endsWith('@contact.monster.com');
+      };
+      const cleanEmails = (slice) => this.extractEmails(slice).filter(e => {
         const l = e.toLowerCase();
         if (l.includes('coolsofttech') || l.includes('coolsoft') || l.includes('smarthireus')) return false;
         if (l.includes('monster.com') && !l.endsWith('@contact.monster.com')) return false;
@@ -120,17 +125,18 @@
         return true;
       });
 
-      if (clean.length === 0) return '';
+      const headerClean = cleanEmails(text.slice(0, 3000));
+      const hasDirectInHeader = headerClean.some(e => !isDiceRelay(e));
+      const candidates = hasDirectInHeader ? headerClean : cleanEmails(text);
+      if (candidates.length === 0) return '';
 
-      // Prefer consumer domains or candidate relay emails (including any *.dice.com relay subdomain)
-      const preferred = clean.find(e => {
-        const l = e.toLowerCase();
-        return l.endsWith('@gmail.com') || l.endsWith('@yahoo.com') || l.endsWith('@hotmail.com') ||
-               l.endsWith('@outlook.com') || l.endsWith('@icloud.com') || l.endsWith('@aol.com') ||
-               l.endsWith('@contact.monster.com') || l.endsWith('.dice.com');
-      });
+      const personal = candidates.find(e => isPersonalEmail(e));
+      if (personal) return personal;
 
-      return preferred || clean[0];
+      const direct = candidates.find(e => !isDiceRelay(e));
+      if (direct) return direct;
+
+      return candidates[0];
     },
 
     // Extract candidate phone from authentic resume or text
@@ -302,21 +308,24 @@
     }
 
     if (request.action === 'AUTO_FILL_SEARCH') {
-      try {
-        if (typeof window.smartHireAutoFillSearch === 'function') {
-          const res = window.smartHireAutoFillSearch({
-            title: request.title,
-            skillsQuery: request.skillsQuery,
-            query: request.query,
-            location: request.location
-          });
-          sendResponse({ success: true, message: res });
-        } else {
-          sendResponse({ success: false, error: 'Auto-fill handler not loaded on this page.' });
+      (async () => {
+        try {
+          if (typeof window.smartHireAutoFillSearch === 'function') {
+            const res = await window.smartHireAutoFillSearch({
+              title: request.title,
+              skillsQuery: request.skillsQuery,
+              query: request.query,
+              location: request.location,
+              maxAgeDays: typeof request.maxAgeDays === 'number' ? request.maxAgeDays : 30
+            });
+            sendResponse({ success: true, message: res });
+          } else {
+            sendResponse({ success: false, error: 'Auto-fill handler not loaded on this page.' });
+          }
+        } catch (err) {
+          sendResponse({ success: false, error: err.message });
         }
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
-      }
+      })();
       return true;
     }
 

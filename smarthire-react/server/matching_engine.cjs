@@ -242,7 +242,7 @@
             continue;
           }
           if (email.includes('monster.com') && !email.endsWith('@contact.monster.com')) continue;
-          if (email.includes('dice.com') && !email.endsWith('@mail.dice.com')) continue;
+          if (email.endsWith('@dice.com')) continue;
           if (!ignoreExactDomains.some(d => email.endsWith(d)) && !matches.includes(email)) {
             matches.push(email);
           }
@@ -250,19 +250,26 @@
         return matches;
       };
 
+      const isDiceRelay = (e) => /@([a-z0-9-]+\.)*dice\.com$/i.test(String(e || '').trim());
+      const isPersonalEmail = (e) => {
+        const l = String(e || '').toLowerCase();
+        if (isDiceRelay(l)) return false;
+        return /@(gmail|googlemail|yahoo|ymail|rocketmail|hotmail|outlook|live|msn|icloud|me|mac|aol|protonmail|proton|zoho|gmx|mail|rediffmail|comcast|verizon|att|sbcglobal|cox|charter)\.(com|net|org|in|me|io|co\.[a-z]{2}|com\.[a-z]{2})$/i.test(l) ||
+               l.endsWith('@contact.monster.com');
+      };
+
       const headerEmails = scanSlice(text.slice(0, 3000));
-      const candidates = headerEmails.length > 0 ? headerEmails : scanSlice(text);
+      const hasDirectInHeader = headerEmails.some(e => !isDiceRelay(e));
+      const candidates = hasDirectInHeader ? headerEmails : scanSlice(text);
       if (candidates.length === 0) return '';
 
-      // Prefer consumer domains or candidate relay emails
-      const preferred = candidates.find(e => {
-        const l = e.toLowerCase();
-        return l.endsWith('@gmail.com') || l.endsWith('@yahoo.com') || l.endsWith('@hotmail.com') ||
-               l.endsWith('@outlook.com') || l.endsWith('@icloud.com') || l.endsWith('@aol.com') ||
-               l.endsWith('@contact.monster.com') || l.endsWith('@mail.dice.com');
-      });
+      const personal = candidates.find(e => isPersonalEmail(e));
+      if (personal) return personal;
 
-      return preferred || candidates[0];
+      const direct = candidates.find(e => !isDiceRelay(e));
+      if (direct) return direct;
+
+      return candidates[0];
     }
 
     /**
@@ -271,12 +278,15 @@
      */
     static extractCandidatePhone(text) {
       if (!text || text.length < 8) return '';
-      const phoneRegex = /(?:\+?1[-.\s]?)?(?:\(?([2-9]\d{2})\)?[-.\s]?([0-9]{3})[-.\s]?([0-9]{4}))\b/g;
+      const phoneRegex = /(?<!\d)(?:\+?1[-.\s\u2010-\u2015\u00a0]?)?(?:\(?([2-9]\d{2})\)?[-.\s\u2010-\u2015/\u00a0]?([0-9]{3})[-.\s\u2010-\u2015/\u00a0]?([0-9]{4}))(?!\d)/g;
+      const tollFree = new Set(['800', '888', '877', '866', '855', '844', '833']);
       const scanSlice = (slice) => {
         const matches = [];
         let m;
         const re = new RegExp(phoneRegex.source, 'g');
         while ((m = re.exec(slice)) !== null) {
+          if (/^1\d{10}$/.test(m[0])) continue;
+          if (tollFree.has(m[1])) continue;
           const cleaned = `(${m[1]}) ${m[2]}-${m[3]}`;
           if (!cleaned.includes('555-01') && !matches.includes(cleaned)) {
             matches.push(cleaned);
@@ -2762,10 +2772,8 @@ ${plainSigPrefix}${finalSignatureText}`;
     const cleanTitle = cleanJobTitleForSearch(rawTitle) || 'Technical Specialist';
 
     const isDataAnalyticsPM = (
-      rawTitle.toLowerCase().includes('scrum') ||
-      rawTitle.toLowerCase().includes('project manager') ||
-      (rawTitle.toLowerCase().includes('data') && rawTitle.toLowerCase().includes('analytics')) ||
-      (job?.id === '159348' || job?.reqId === '159348')
+      (job?.id === '159348' || job?.reqId === '159348') &&
+      (!job?.location || /\bwi\b|wisconsin|madison/i.test(String(job.location)))
     );
 
     if (isDataAnalyticsPM) {

@@ -1,7 +1,7 @@
 // SmartHire Sourcing Copilot - Dice Content Script
 (function() {
   window.smartHirePortal = 'Dice';
-  console.log('[SmartHire Copilot] Dice scraper initialized on:', window.location.href);
+  console.log('[SmartHire Copilot] Dice scraper v5.1.4 initialized on:', window.location.href);
 
   const utils = window.SmartHireUtils || {
     cleanText: (t) => (t || '').replace(/\s+/g, ' ').trim(),
@@ -59,6 +59,44 @@
     );
   }
 
+  function isExcludedAsideEl(el) {
+    if (!el || (el.tagName || '').toUpperCase() !== 'ASIDE') return false;
+    const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+    const id = (el.id || '').toLowerCase();
+    const aria = (el.getAttribute ? (el.getAttribute('aria-label') || '') : '').toLowerCase();
+    if (/messaging|chat|cookie|banner|nav|menu|sidebar-nav|copilot|smarthire/.test(`${id} ${cls} ${aria}`)) return true;
+    const txt = (el.textContent || el.innerText || '').slice(0, 1500).toLowerCase();
+    if (/contact|email|phone|work authorization|highlights|years of experience|willing to relocate|resume|download resume|invite to apply|message/.test(txt)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Detect Dice's floating Messaging inbox (UL.divide-y.divide-stroke-subtle with react-aria preview buttons)
+  // without ever touching react-pdf / candidate resume textLayer nodes
+  function isDiceMessagingInboxEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+    const id = (el.id || '').toLowerCase();
+    const aria = (el.getAttribute ? (el.getAttribute('aria-label') || '') : '').toLowerCase();
+    if (cls.includes('react-pdf') || cls.includes('textlayer')) return false;
+    if (id.includes('messaging') || cls.includes('messaging') || aria.includes('messaging')) return true;
+    const tag = (el.tagName || '').toUpperCase();
+    if (tag === 'UL' && cls.includes('divide-y')) {
+      const sample = (el.textContent || el.innerText || '').slice(0, 1500);
+      if (/\b(?:hi|hello|dear)\s+[A-Z][a-z]+[,.!]|i noticed that you applied|i recently applied|account manager at|shared the job description|coolsofttech\.com/i.test(sample)) {
+        return true;
+      }
+    }
+    if (tag === 'BUTTON' && el.closest && el.closest('ul[class*="divide-y"]')) {
+      const t = (el.textContent || el.innerText || '').slice(0, 400);
+      if (/^(?:hi|hello|dear)\s+[A-Z][a-z]+[,.!]|i noticed that you applied|i recently applied|account manager at|shared the job description|coolsofttech\.com/i.test(t.trim())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function isExcludedChromeEl(el, allowDialog = false) {
     if (!el || el.nodeType !== 1) return false;
     const tag = (el.tagName || '').toUpperCase();
@@ -72,11 +110,24 @@
       id === 'smarthire-bulk-overlay' ||
       id.includes('messaging')
     ) return true;
-    if (tag === 'HEADER' || tag === 'NAV' || tag === 'FOOTER' || tag === 'ASIDE') return true;
+    if (tag === 'HEADER' || tag === 'NAV' || tag === 'FOOTER') return true;
+    if (tag === 'ASIDE' && isExcludedAsideEl(el)) return true;
     if (!allowDialog && el.getAttribute && el.getAttribute('role') === 'dialog') return true;
     const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
     const aria = el.getAttribute ? (el.getAttribute('aria-label') || '').toLowerCase() : '';
     if (cls.includes('messaging') || aria.includes('messaging')) return true;
+    if (isDiceMessagingInboxEl(el)) return true;
+    return false;
+  }
+
+  function isInsideExcludedChrome(el, allowDialog = false) {
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 40) {
+      if (isExcludedChromeEl(cur, allowDialog)) return true;
+      cur = cur.parentElement || (cur.getRootNode ? cur.getRootNode().host : null);
+      depth += 1;
+    }
     return false;
   }
 
@@ -94,17 +145,22 @@
     if (!el || el.nodeType !== 1) return '';
     const tag = (el.tagName || '').toUpperCase();
     if (SKIP_TAGS.has(tag)) return '';
+    if (isDiceMessagingInboxEl(el)) return '';
+    let hasExcludedDescendant = false;
+    try {
+      hasExcludedDescendant = !!(el.querySelector && el.querySelector('ul[class*="divide-y"], [class*="messaging" i], [id*="messaging" i]'));
+    } catch (_) {}
     let out = '';
     try {
-      // On LIVE attached non-script DOM elements, Chromium's .innerText natively omits nested <script>/<style>/<noscript>
-      // and inserts real \n newlines at block boundaries without ever needing cloneNode().
-      if (el.isConnected && typeof el.innerText === 'string' && el.innerText.trim()) {
+      if (hasExcludedDescendant) {
+        out = getCleanVisibleText(el, { forceWalk: true });
+      } else if (el.isConnected && typeof el.innerText === 'string' && el.innerText.trim()) {
         out = el.innerText;
       } else {
-        out = getCleanVisibleText(el);
+        out = getCleanVisibleText(el, { forceWalk: true });
       }
     } catch (_) {
-      out = getCleanVisibleText(el);
+      out = getCleanVisibleText(el, { forceWalk: true });
     }
     // Traverse open shadow roots cleanly (skipping SCRIPT/STYLE and keeping block newlines)
     try {
@@ -122,20 +178,23 @@
     return out;
   }
 
-  // Collect text + form values + mailto/tel + clipboard attrs from a modal/dialog/popover
+  // Collect text + form values + mailto/tel + clipboard attrs from a modal/dialog/container
   function getModalDeepText(modal) {
-    if (!modal) return '';
+    if (!modal || isDiceMessagingInboxEl(modal)) return '';
     const parts = [];
     const live = getLiveInnerText(modal);
     if (live) parts.push(live);
     try {
       modal.querySelectorAll('input, textarea').forEach(inp => {
+        if (isInsideExcludedChrome(inp, true)) return;
         if (inp.value) parts.push(String(inp.value));
       });
       modal.querySelectorAll('a[href^="mailto:"], a[href^="tel:"]').forEach(a => {
+        if (isInsideExcludedChrome(a, true)) return;
         if (a.href) parts.push(a.href);
       });
       modal.querySelectorAll('[data-clipboard-text], [title], [aria-label]').forEach(el => {
+        if (isInsideExcludedChrome(el, true)) return;
         const c = el.getAttribute('data-clipboard-text') || '';
         const t = el.getAttribute('title') || '';
         const a = el.getAttribute('aria-label') || '';
@@ -150,6 +209,7 @@
   // Strict DOM text extractor fallback (used only when node is detached)
   function getCleanVisibleText(root, options = {}) {
     if (!root) return '';
+    if (!options.allowChrome && root.nodeType === 1 && isDiceMessagingInboxEl(root)) return '';
     if (root.isConnected && !options.forceWalk && !options.allowChrome && typeof root.innerText === 'string' && root.innerText.trim()) {
       return root.innerText
         .replace(/[ \t]+\n/g, '\n')
@@ -221,46 +281,67 @@
     return `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;
   }
 
+  const US_PHONE_RE_SRC = '(?<!\\d)(?:\\+?1[-.\\s\\u2010-\\u2015\\u00a0]?)?\\(?([2-9]\\d{2})\\)?[-.\\s\\u2010-\\u2015/\\u00a0]?(\\d{3})[-.\\s\\u2010-\\u2015/\\u00a0]?(\\d{4})(?!\\d)';
+  const TOLL_FREE_AREA_CODES = new Set(['800', '888', '877', '866', '855', '844', '833']);
+
   function getExcludedChromePhoneDigits() {
     const excluded = new Set();
-    const sel = 'header, nav, footer, aside, #smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay, [class*="messaging" i], [id*="messaging" i]';
+    const sel = 'header, nav, footer, aside, #smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay, [class*="messaging" i], [id*="messaging" i], ul[class*="divide-y"]';
     document.querySelectorAll(sel).forEach((el) => {
-      const txt = getCleanVisibleText(el, { allowChrome: true, allowDialog: true });
-      const re = /(?:\+?1[-.\s]?)?\(?([2-9]\d{2})\)?[-.\s]?(\d{3})[-.\s]?(\d{4})/g;
+      // Never blacklist candidate Contact/Profile <aside> phone numbers
+      if ((el.tagName || '').toUpperCase() === 'ASIDE' && !isExcludedAsideEl(el)) return;
+      if ((el.tagName || '').toUpperCase() === 'UL' && !isDiceMessagingInboxEl(el)) return;
+      const txt = (el.isConnected && typeof el.innerText === 'string' && el.innerText.trim())
+        ? el.innerText
+        : getCleanVisibleText(el, { allowChrome: true, allowDialog: true });
+      const re = new RegExp(US_PHONE_RE_SRC, 'g');
       let m;
       while ((m = re.exec(txt)) !== null) {
+        if (/^1\d{10}$/.test(m[0])) continue;
         excluded.add(`${m[1]}${m[2]}${m[3]}`);
       }
     });
     return excluded;
   }
 
-  function pickFirstValidPhone(text, excludedDigits) {
-    if (!text) return '';
-    const re = /(?:\+?1[-.\s]?)?\(?([2-9]\d{2})\)?[-.\s]?(\d{3})[-.\s]?(\d{4})\b/g;
+  function extractAllValidPhones(text, excludedDigits) {
+    if (!text) return [];
+    const out = [];
+    const re = new RegExp(US_PHONE_RE_SRC, 'g');
     let m;
     while ((m = re.exec(text)) !== null) {
+      if (/^1\d{10}$/.test(m[0])) continue;
+      if (TOLL_FREE_AREA_CODES.has(m[1])) continue;
       const digits = `${m[1]}${m[2]}${m[3]}`;
       if (digits.slice(3, 7) === '5550') continue;
       if (m[2] === '555' && m[3].startsWith('01')) continue;
       if (excludedDigits && excludedDigits.has(digits)) continue;
-      return `(${m[1]}) ${m[2]}-${m[3]}`;
+      const formatted = `(${m[1]}) ${m[2]}-${m[3]}`;
+      if (!out.includes(formatted)) out.push(formatted);
     }
-    return '';
+    return out;
+  }
+
+  function pickFirstValidPhone(text, excludedDigits) {
+    return extractAllValidPhones(text, excludedDigits)[0] || '';
+  }
+
+  function queryAllDeep(sel) {
+    if (window.SmartHireUtils && typeof window.SmartHireUtils.queryDeepAll === 'function') {
+      return window.SmartHireUtils.queryDeepAll(sel);
+    }
+    return Array.from(document.querySelectorAll(sel));
   }
 
   function getVisibleDialogs() {
-    return Array.from(document.querySelectorAll('[role="dialog"], [class*="modal" i], [class*="dialog" i], [aria-label*="Email" i], [aria-label*="Phone" i]')).filter(el => {
-      if (el.closest('#smarthire-copilot-drawer') || el.closest('#smarthire-dossier-overlay') || el.closest('#smarthire-composer-overlay') || el.closest('#smarthire-bulk-overlay')) return false;
-      const cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
-      if (cls.includes('messaging')) return false;
+    return queryAllDeep('[role="dialog"], [class*="modal" i], [class*="dialog" i], [aria-label*="Email" i], [aria-label*="Phone" i]').filter(el => {
+      if (isInsideExcludedChrome(el, true)) return false;
       if (isElementHidden(el)) return false;
-      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-      return !rect || (rect.width > 40 && rect.height > 40);
+      return true;
     });
   }
 
-  function closeVisibleDiceModals() {
+  async function closeVisibleDiceModals() {
     const dialogs = getVisibleDialogs();
     dialogs.forEach((modal) => {
       const btns = Array.from(modal.querySelectorAll('button')).filter(btn => {
@@ -271,20 +352,105 @@
       if (btns.length > 0) btns[0].click();
     });
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    await sleep(160);
   }
 
   function findCandidateContactSection() {
     const headings = Array.from(document.querySelectorAll('h2, h3, h4, strong, div, span')).filter(el => {
-      if (isExcludedChromeEl(el) || el.closest('header, nav, footer, aside')) return false;
+      if (isInsideExcludedChrome(el)) return false;
       const t = (el.textContent || '').trim().toLowerCase();
       return t === 'contact' || t === 'contact information' || t === 'contact details';
     });
     for (const h of headings) {
-      const container = h.closest('section, article, [class*="card" i]') || h.parentElement?.parentElement;
-      if (container && !isExcludedChromeEl(container)) return container;
+      const container = (h.closest ? h.closest('section, article, aside, [class*="card" i]') : null) || h.parentElement?.parentElement || h.parentElement;
+      if (container && !isInsideExcludedChrome(container)) return container;
     }
     return null;
   }
+
+  function findInlineResumeTab() {
+    return Array.from(document.querySelectorAll('[role="tab"], button')).find(el => {
+      if (isInsideExcludedChrome(el) || isElementHidden(el)) return false;
+      if (el.getAttribute && el.getAttribute('aria-selected') === 'true') return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (/download|print|upload|replace|edit|delete|attach|cover/.test(t)) return false;
+      return t === 'resume' || t === 'full resume' || t === 'view resume' || t === 'original resume';
+    }) || null;
+  }
+
+  // Tier A: Pure uploaded resume text inside react-pdf (.react-pdf__Page__textContent.textLayer), resume viewer, or same-origin iframe
+  window.extractDicePdfResumeText = function() {
+    const parts = [];
+    const seen = new Set();
+    const pushPart = (val) => {
+      const s = String(val || '').trim();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      parts.push(s);
+    };
+
+    const pageLayers = Array.from(document.querySelectorAll(
+      '.react-pdf__Page__textContent.textLayer, .react-pdf__Page__textContent, .textLayer'
+    )).filter(el => !isInsideExcludedChrome(el, true));
+    if (pageLayers.length > 0) {
+      pageLayers.forEach(layer => {
+        const txt = (layer.isConnected && typeof layer.innerText === 'string' && layer.innerText.trim())
+          ? layer.innerText
+          : getCleanVisibleText(layer, { forceWalk: true });
+        pushPart(txt || layer.textContent || '');
+      });
+    } else {
+      const viewers = Array.from(document.querySelectorAll(
+        '.react-pdf__Document, dhi-candidate-resume-viewer, [data-cy*="resume-viewer"], [class*="resume-viewer" i], .pdf-viewer, #resume-viewer'
+      )).filter(el => !isInsideExcludedChrome(el, true));
+      viewers.forEach(v => pushPart(getModalDeepText(v)));
+    }
+
+    try {
+      document.querySelectorAll('iframe').forEach((ifr) => {
+        if (isInsideExcludedChrome(ifr, true)) return;
+        const src = (ifr.getAttribute('src') || '').toLowerCase();
+        if (src.includes('captcha') || src.includes('recaptcha') || src.includes('hcaptcha') || src.includes('doubleclick')) return;
+        try {
+          const doc = ifr.contentDocument || ifr.contentWindow?.document;
+          const itxt = doc?.body ? (doc.body.innerText || '').trim() : '';
+          if (itxt.length > 20) pushPart(itxt);
+        } catch (_) {}
+      });
+    } catch (_) {}
+
+    return parts.join('\n\n');
+  };
+
+  // Tier B: Raw unstripped contact text from PDF first, then Messaging-free <main> / Contact card
+  window.extractRawDiceContactText = function() {
+    const parts = [];
+    const seen = new Set();
+    const pushPart = (val) => {
+      const s = String(val || '').trim();
+      if (!s || seen.has(s)) return;
+      seen.add(s);
+      parts.push(s);
+    };
+
+    const pdfText = window.extractDicePdfResumeText();
+    if (pdfText) pushPart(pdfText);
+
+    const contactSec = findCandidateContactSection();
+    if (contactSec && !isInsideExcludedChrome(contactSec)) pushPart(getModalDeepText(contactSec));
+
+    const mainEl = document.querySelector('main, [role="main"]');
+    if (mainEl && !isInsideExcludedChrome(mainEl)) {
+      pushPart(getCleanVisibleText(mainEl, { forceWalk: true }));
+    } else if (document.body) {
+      Array.from(document.body.children || []).forEach(child => {
+        if (isExcludedChromeEl(child)) return;
+        pushPart(getCleanVisibleText(child, { forceWalk: true }));
+      });
+    }
+
+    return parts.join('\n\n');
+  };
 
   // Resume-only text sanitizer for Dice: strips Next.js script artifacts, portal navigation, buttons, and card noise
   window.cleanDiceResumeText = function(rawText) {
@@ -315,7 +481,7 @@
       .replace(/Apply\s+Filters|Save\s+this\s+search|Enhance\s+with\s+AI/gi, ' ')
       .replace(/Hi\s+[A-Z][a-z]+[.,!]?\s+(?:Hope\s+you\s+are\s+doing\s+well[.,!]?\s*)?I\s+recently\s+applied[^\n\r]*/gi, ' ')
       .replace(/I\s+recently\s+applied\s+for\s+(?:a|the)\s+[^\n\r]*/gi, ' ')
-      .replace(/(?:Updated|Active|Last active|Last Viewed)\s+[^·\n\r|]+/gi, '')
+      .replace(/\b(?:Dice\s+Profile\s+Last\s+Updated|Resume\s+Last\s+Updated|Last\s+active|Last\s+Viewed|Last\s+Updated|Updated|Active)\s*:?\s*(?:\d+\s+(?:min|minute|hour|day|week|month|year)s?\s+ago|today|yesterday|over\s+\d+\s+[a-z]+\s+ago|less\s+than\s+\d+\s+[a-z]+\s+ago|\d{1,2}\/\d{1,2}\/\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}(?:,?\s*\d{4})?)/gi, '')
       .replace(/\b(US)(Likely|Unlikely|Most)/g, '$1')
       .replace(/\b(Citizen)(Contact|Message|Email)/g, '$1')
       .replace(/([a-z])(Highlights|Preferred Title|Desired Work Type|Work Authorization|Years of experience|Willing to Relocate)/g, '$1\n$2')
@@ -331,14 +497,27 @@
       if (/^(?:invite to apply|message|email|phone number|candidate activity|employer activity|profile source|work preferences|highlights|likely to switch|most likely|unlikely|view all skills|dice profile)$/i.test(lower)) return false;
       if (/^keyword\s*:\s*(?:["'(]|[^\n\r]*\b(?:AND|OR|NOT)\b)/i.test(lower)) return false;
       if (/^messaging\s*\d*$/i.test(lower)) return false;
-      if (/remaining\s+views|apply\s+filters|set as defaults|i recently applied for/i.test(lower)) return false;
+      if (/remaining\s+views|apply\s+filters|set as defaults|i recently applied for|i noticed that you applied|commas are restricted|^add\s*tag\b|^add\s*note\b/i.test(lower)) return false;
       return true;
     });
 
     return cleanLines.join('\n');
   };
 
-  // Strict email matcher that allows personal + ALL Dice relay subdomains while blocking recruiter/system mailboxes
+  function isDiceRelayEmail(email) {
+    return /@([a-z0-9-]+\.)*dice\.com$/i.test(String(email || '').trim());
+  }
+
+  function getDiceEmailPriority(email) {
+    const e = String(email || '').trim().toLowerCase();
+    if (!e || isDiceRelayEmail(e)) return 1;
+    if (/@(gmail|googlemail|yahoo|ymail|rocketmail|hotmail|outlook|live|msn|icloud|me|mac|aol|protonmail|proton|zoho|gmx|mail|rediffmail|comcast|verizon|att|sbcglobal|cox|charter)\.(com|net|org|in|me|io|co\.[a-z]{2}|com\.[a-z]{2})$/i.test(e)) {
+      return 3;
+    }
+    return 2;
+  }
+
+  // Strict email matcher that ranks personal -> direct -> Dice relay fallback while blocking recruiter/system mailboxes
   function extractValidDiceCandidateEmails(text) {
     if (!text) return [];
     const re = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
@@ -353,52 +532,61 @@
       if (e.includes('sentry.io') || e.includes('w3.org') || e.includes('example.com') || e.includes('cloudflare.com')) continue;
       if (!found.includes(e)) found.push(e);
     }
-    return found.sort((a, b) => {
-      const isPref = (x) => /@(gmail|yahoo|hotmail|outlook|icloud|aol|live|protonmail)\.com$/.test(x) || /\.dice\.com$/.test(x);
-      return (isPref(b) ? 1 : 0) - (isPref(a) ? 1 : 0);
-    });
+    return found.sort((a, b) => getDiceEmailPriority(b) - getDiceEmailPriority(a));
   }
 
-  // Automated Email Extraction: Resume -> mailto -> Contact section -> Email button reveal (modal + input + DOM diff)
+  // Automated Email Extraction: Collect non-click sources first (full resume -> mailto -> Contact section)
+  // preferring personal/direct email over Dice relay (*.dice.com), then Email button reveal only if nothing is exposed
   window.extractDiceCandidateEmailAsync = async function(candidateText = '') {
-    const extractOne = (txt) => extractValidDiceCandidateEmails(txt)[0] || '';
+    const pickBestEmail = (sources) => {
+      const uniq = [];
+      for (const src of sources) {
+        for (const e of extractValidDiceCandidateEmails(src)) {
+          if (!uniq.includes(e)) uniq.push(e);
+        }
+      }
+      uniq.sort((a, b) => getDiceEmailPriority(b) - getDiceEmailPriority(a));
+      return uniq[0] || '';
+    };
 
-    const textToCheck = candidateText || (typeof window.extractCleanDiceResumeText === 'function' ? window.extractCleanDiceResumeText() : '');
-    const emailFromResume = extractOne(textToCheck);
-    if (emailFromResume) {
-      console.log('[SmartHire Dice Email] Captured from resume text:', emailFromResume);
-      return emailFromResume;
-    }
+    const nonClickSources = [];
+    if (candidateText) nonClickSources.push(candidateText);
+    const rawContactText = typeof window.extractRawDiceContactText === 'function' ? window.extractRawDiceContactText() : '';
+    if (rawContactText) nonClickSources.push(rawContactText);
 
-    // 1. Direct mailto link anywhere outside extension overlays and header/nav/footer
-    const mailtoLinks = Array.from(document.querySelectorAll('a[href^="mailto:"]')).filter(el => {
-      return !el.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay, header, nav, footer');
-    });
+    // 1. Direct mailto link anywhere outside excluded chrome (piercing open shadow roots when available)
+    const rawMailtoLinks = (window.SmartHireUtils && typeof window.SmartHireUtils.queryDeepAll === 'function')
+      ? window.SmartHireUtils.queryDeepAll('a[href^="mailto:"]')
+      : Array.from(document.querySelectorAll('a[href^="mailto:"]'));
+    const mailtoLinks = rawMailtoLinks.filter(el => !isInsideExcludedChrome(el, true));
     for (const mailto of mailtoLinks) {
       const raw = (mailto.href || '').replace(/^mailto:/i, '').split('?')[0].trim().toLowerCase();
-      const valid = extractOne(raw);
-      if (valid) {
-        console.log('[SmartHire Dice Email] Captured from mailto link:', valid);
-        return valid;
-      }
+      if (raw) nonClickSources.push(raw);
     }
 
-    // 2. Contact section text check (inline email if already revealed)
+    // 2. Contact section text check (inline email if already revealed, including inside candidate <aside>)
     const contactSection = findCandidateContactSection();
     if (contactSection) {
-      const inlineEmail = extractOne(getModalDeepText(contactSection));
-      if (inlineEmail) {
-        console.log('[SmartHire Dice Email] Captured from contact section:', inlineEmail);
-        return inlineEmail;
-      }
+      nonClickSources.push(getModalDeepText(contactSection));
+    }
+
+    const bestNonClick = pickBestEmail(nonClickSources);
+    if (bestNonClick && !isDiceRelayEmail(bestNonClick)) {
+      console.log('[SmartHire Dice Email] Captured direct candidate email:', bestNonClick);
+      return bestNonClick;
+    }
+    if (bestNonClick) {
+      console.log('[SmartHire Dice Email] Only Dice relay email available on profile:', bestNonClick);
+      return bestNonClick;
     }
 
     // 3. Snapshot all visible emails BEFORE clicking Email button (for clean DOM diff detection)
     const baselineEmails = new Set(extractValidDiceCandidateEmails(document.body ? document.body.innerText : ''));
 
-    // Find candidate Email button (allow inside Contact/aside, block extension/header/nav/footer/alerts)
-    const emailButtons = Array.from(document.querySelectorAll('button, a, [role="button"]')).filter(el => {
-      if (el.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay, header, nav, footer')) return false;
+    // Find candidate Email button (allow inside Contact/<aside>, block extension/header/nav/footer/messaging/alerts)
+    const isEmailActionText = (s) => /^(?:email|e-mail|email candidate|view email|show email|reveal email|contact email|get email|copy email|view email address|show email address|see email)$/i.test(s);
+    const emailButtons = queryAllDeep('button, a, [role="button"]').filter(el => {
+      if (isInsideExcludedChrome(el, true)) return false;
       if (isElementHidden(el)) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
       const aria = (el.getAttribute('aria-label') || '').toLowerCase();
@@ -407,10 +595,9 @@
       const isNoise = /alert|notification|sign|preference|verify|settings|share|invite/.test(`${t} ${aria} ${title}`);
       if (isNoise) return false;
       return (
-        t === 'email' || t === 'email candidate' || t === 'view email' || t === 'show email' ||
-        t === 'reveal email' || t === 'contact email' ||
-        aria === 'email' || aria.includes('email candidate') || aria.includes('show email') || aria.includes('view email') ||
-        title === 'email' || title.includes('email candidate') ||
+        isEmailActionText(t) ||
+        aria === 'email' || aria.includes('email candidate') || aria.includes('show email') || aria.includes('view email') || aria.includes('copy email') ||
+        title === 'email' || title.includes('email candidate') || title.includes('show email') || title.includes('view email') ||
         dcy === 'email-candidate-button' || dcy === 'contact-email-button' || dcy.includes('email-btn') || dcy.includes('email-button')
       );
     });
@@ -427,56 +614,48 @@
           let capturedEmail = '';
           while (Date.now() - pollStart < 4500) {
             await sleep(160);
+            const roundCandidates = [];
 
-            // A) Check all visible dialogs/modals/drawers/popovers
-            const popContainers = Array.from(document.querySelectorAll(
-              '[role="dialog"], [class*="modal" i], [class*="dialog" i], [class*="drawer" i], [class*="popover" i], [aria-label*="email" i]'
-            )).filter(el => !el.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay') && !isElementHidden(el));
-
+            // A) Check all visible dialogs/modals/drawers/popovers/tooltips
+            const popContainers = getVisibleDialogs();
             for (const modal of popContainers) {
-              const found = extractOne(getModalDeepText(modal));
-              if (found) {
-                capturedEmail = found;
-                break;
-              }
+              const txt = getModalDeepText(modal);
+              if (txt) roundCandidates.push(txt);
             }
-            if (capturedEmail) break;
 
             // B) Check ANY newly added mailto: links
-            const newMailto = Array.from(document.querySelectorAll('a[href^="mailto:"]')).find(a => {
-              if (a.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, header, nav, footer')) return false;
+            const newMailtos = Array.from(document.querySelectorAll('a[href^="mailto:"]')).filter(a => !isInsideExcludedChrome(a, true));
+            for (const a of newMailtos) {
               const raw = (a.href || '').replace(/^mailto:/i, '').split('?')[0].trim().toLowerCase();
-              return !!extractOne(raw);
-            });
-            if (newMailto) {
-              capturedEmail = extractOne((newMailto.href || '').replace(/^mailto:/i, '').split('?')[0]);
-              break;
+              if (raw && !baselineEmails.has(raw)) roundCandidates.push(raw);
             }
 
             // C) Check ANY newly added input/textarea email values anywhere on the page
             const inputs = Array.from(document.querySelectorAll('input[value*="@"], input[type="email"], textarea')).filter(
-              inp => !inp.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay')
+              inp => !isInsideExcludedChrome(inp, true)
             );
             for (const inp of inputs) {
-              const found = extractOne(inp.value || '');
-              if (found && !baselineEmails.has(found)) {
-                capturedEmail = found;
-                break;
+              if (inp.value) {
+                for (const found of extractValidDiceCandidateEmails(inp.value)) {
+                  if (!baselineEmails.has(found)) roundCandidates.push(found);
+                }
               }
             }
-            if (capturedEmail) break;
 
             // D) Inline DOM diff check: any brand-new valid email that appeared after clicking Email
             const currentEmails = extractValidDiceCandidateEmails(document.body ? document.body.innerText : '');
-            const newlyAppeared = currentEmails.find(e => !baselineEmails.has(e));
-            if (newlyAppeared) {
-              capturedEmail = newlyAppeared;
+            for (const e of currentEmails) {
+              if (!baselineEmails.has(e)) roundCandidates.push(e);
+            }
+
+            const bestRound = pickBestEmail(roundCandidates);
+            if (bestRound) {
+              capturedEmail = bestRound;
               break;
             }
           }
 
-          closeVisibleDiceModals();
-          await sleep(120);
+          await closeVisibleDiceModals();
 
           if (capturedEmail) {
             console.log('[SmartHire Dice Email] Auto-captured after clicking Email button:', capturedEmail);
@@ -484,7 +663,7 @@
           }
         } catch (e) {
           console.warn('[SmartHire Dice Email] Button click error:', e);
-          closeVisibleDiceModals();
+          await closeVisibleDiceModals();
         }
       }
     }
@@ -497,81 +676,134 @@
     return '';
   };
 
-  // Automated Phone Extraction: tel link -> resume-only clean text -> candidate Phone Number button (excludes page chrome phones!)
+  // Automated Phone Extraction: tel link -> Contact section -> raw/resume text -> Phone Number button (modal + inline DOM diff)
   window.extractDiceCandidatePhoneAsync = async function(candidateText = '', excludedDigits = null) {
     const excluded = excludedDigits || getExcludedChromePhoneDigits();
 
-    // 1. Direct tel: link inside candidate content
-    const telLinks = Array.from(document.querySelectorAll('a[href^="tel:"]')).filter(el => {
-      if (el.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay, header, nav, footer, aside')) return false;
-      if (el.closest('[class*="messaging" i], [id*="messaging" i]')) return false;
-      return true;
-    });
+    // 1. Direct tel: link inside candidate content (including shadow DOM and candidate <aside>)
+    const rawTelLinks = (window.SmartHireUtils && typeof window.SmartHireUtils.queryDeepAll === 'function')
+      ? window.SmartHireUtils.queryDeepAll('a[href^="tel:"]')
+      : Array.from(document.querySelectorAll('a[href^="tel:"]'));
+    const telLinks = rawTelLinks.filter(el => !isInsideExcludedChrome(el, true));
     for (const tel of telLinks) {
       const formatted = pickFirstValidPhone(tel.href.replace(/^tel:/i, ''), excluded);
       if (formatted) return formatted;
     }
 
-    // 2. Contact section (inline phone if already visible)
+    // 2. Contact section (inline phone if already visible, including candidate <aside>)
     const contactSection = findCandidateContactSection();
     if (contactSection) {
-      const inlinePhone = pickFirstValidPhone(getCleanVisibleText(contactSection), excluded);
+      const inlinePhone = pickFirstValidPhone(getModalDeepText(contactSection), excluded);
       if (inlinePhone) return inlinePhone;
     }
 
-    // 3. Resume-only clean text (header/top of resume first)
-    if (candidateText) {
-      const fromResumeHeader = pickFirstValidPhone(candidateText.slice(0, 3000), excluded);
-      if (fromResumeHeader) return fromResumeHeader;
-      const fromResume = pickFirstValidPhone(candidateText, excluded);
-      if (fromResume) return fromResume;
+    // 3. Raw unstripped contact text + resume text (header/top first)
+    const rawContactText = typeof window.extractRawDiceContactText === 'function' ? window.extractRawDiceContactText() : '';
+    const textsToScan = [candidateText, rawContactText].filter(Boolean);
+    for (const txt of textsToScan) {
+      const fromHeader = pickFirstValidPhone(txt.slice(0, 3000), excluded);
+      if (fromHeader) return fromHeader;
+      const fromAll = pickFirstValidPhone(txt, excluded);
+      if (fromAll) return fromAll;
     }
 
-    // 4. Click candidate [Phone Number] / [Show Phone] button if present
-    const searchRoot = document.body || document.documentElement;
-    const phoneButtons = Array.from(searchRoot.querySelectorAll('button, a, [role="button"]')).filter(el => {
-      if (el.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay, header, nav, footer, aside')) return false;
-      if (el.closest('[class*="messaging" i], [id*="messaging" i]')) return false;
+    // 4. Snapshot existing phones BEFORE clicking Phone Number button (for clean DOM diff detection)
+    const baselinePhones = new Set(
+      extractAllValidPhones(document.body ? document.body.innerText : '', excluded).map(normalizePhoneDigits).filter(Boolean)
+    );
+
+    // Click candidate [Phone Number] / [Show Phone] button if present (allows candidate <aside> and open shadow roots!)
+    const isPhoneActionText = (s) => /^(?:phone|phone number|view phone|show phone|reveal phone|get phone|copy phone|view phone number|show phone number|see phone|call|call candidate|contact number)$/i.test(s);
+    const phoneButtons = queryAllDeep('button, a, [role="button"]').filter(el => {
+      if (isInsideExcludedChrome(el, true)) return false;
       if (isElementHidden(el)) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+      const title = (el.getAttribute('title') || '').toLowerCase();
       const dcy = (el.getAttribute('data-cy') || '').toLowerCase();
-      return t === 'phone' || t === 'phone number' || t === 'show phone' || t === 'view phone' || t === 'reveal phone' || dcy.includes('phone');
+      const isNoise = /alert|notification|sign|preference|verify|settings|share|invite|add phone|edit phone|delete phone/.test(`${t} ${aria} ${title}`);
+      if (isNoise) return false;
+      return (
+        isPhoneActionText(t) ||
+        aria.includes('show phone') || aria.includes('view phone') || aria.includes('phone number') || aria.includes('copy phone') ||
+        title.includes('show phone') || title.includes('view phone') || title.includes('phone number') ||
+        dcy.includes('phone')
+      );
     });
 
     if (phoneButtons.length > 0) {
-      const btn = phoneButtons[0];
-      try {
-        btn.click();
-        const pollStart = Date.now();
-        let captured = '';
-        while (Date.now() - pollStart < 3000) {
-          await sleep(150);
-          const dialogs = getVisibleDialogs();
-          for (const modal of dialogs) {
-            const p = pickFirstValidPhone(getModalDeepText(modal), excluded);
-            if (p) {
-              captured = p;
+      for (let bIdx = 0; bIdx < Math.min(phoneButtons.length, 2); bIdx++) {
+        const btn = phoneButtons[bIdx];
+        try {
+          btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+          btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+          btn.click();
+          const pollStart = Date.now();
+          let captured = '';
+          while (Date.now() - pollStart < 4500) {
+            await sleep(160);
+
+            // A) Check visible dialogs/modals/drawers/popovers/tooltips
+            const dialogs = getVisibleDialogs();
+            for (const modal of dialogs) {
+              const p = pickFirstValidPhone(getModalDeepText(modal), excluded);
+              if (p) {
+                captured = p;
+                break;
+              }
+            }
+            if (captured) break;
+
+            // B) Check any newly added tel: links
+            const newTelLinks = Array.from(document.querySelectorAll('a[href^="tel:"]')).filter(el => !isInsideExcludedChrome(el, true));
+            for (const tel of newTelLinks) {
+              const p = pickFirstValidPhone(tel.href.replace(/^tel:/i, ''), excluded);
+              if (p && !baselinePhones.has(normalizePhoneDigits(p))) {
+                captured = p;
+                break;
+              }
+            }
+            if (captured) break;
+
+            // C) Check updated Contact section
+            const updatedContact = findCandidateContactSection() || contactSection;
+            if (updatedContact) {
+              const p = pickFirstValidPhone(getModalDeepText(updatedContact), excluded);
+              if (p) {
+                captured = p;
+                break;
+              }
+            }
+
+            // D) Check newly added input/textarea values
+            const inputs = Array.from(document.querySelectorAll('input, textarea')).filter(inp => !isInsideExcludedChrome(inp, true));
+            for (const inp of inputs) {
+              if (!inp.value) continue;
+              const p = pickFirstValidPhone(inp.value, excluded);
+              if (p && !baselinePhones.has(normalizePhoneDigits(p))) {
+                captured = p;
+                break;
+              }
+            }
+            if (captured) break;
+
+            // E) Inline DOM diff: any brand-new valid phone that appeared after clicking Phone button
+            const currentPhones = extractAllValidPhones(document.body ? document.body.innerText : '', excluded);
+            const newlyAppeared = currentPhones.find(p => !baselinePhones.has(normalizePhoneDigits(p)));
+            if (newlyAppeared) {
+              captured = newlyAppeared;
               break;
             }
           }
-          if (captured) break;
-          const updatedContact = findCandidateContactSection() || contactSection;
-          if (updatedContact) {
-            const p = pickFirstValidPhone(getModalDeepText(updatedContact), excluded);
-            if (p) {
-              captured = p;
-              break;
-            }
+          await closeVisibleDiceModals();
+          if (captured) {
+            console.log('[SmartHire Copilot] Auto-captured Dice candidate phone:', captured);
+            return captured;
           }
+        } catch (e) {
+          console.warn('[SmartHire Copilot] Error auto-capturing Dice candidate phone:', e);
+          await closeVisibleDiceModals();
         }
-        closeVisibleDiceModals();
-        if (captured) {
-          console.log('[SmartHire Copilot] Auto-captured Dice candidate phone:', captured);
-          return captured;
-        }
-      } catch (e) {
-        console.warn('[SmartHire Copilot] Error auto-capturing Dice candidate phone:', e);
-        closeVisibleDiceModals();
       }
     }
 
@@ -689,10 +921,12 @@
     return '';
   }
 
-  // Wait for Dice SPA profile page to hydrate candidate details before scraping
-  async function waitForDiceProfileReady(timeoutMs = 12000) {
+  // Wait for Dice SPA profile page AND react-pdf .textLayer to hydrate before scraping
+  async function waitForDiceProfileReady(timeoutMs = 20000) {
     const start = Date.now();
     let nameSeenAt = 0;
+    let pdfLenPrev = 0;
+    let pdfStableAt = 0;
 
     while (Date.now() - start < timeoutMs) {
       const blockReason = detectDiceGateOrBlock();
@@ -713,14 +947,36 @@
 
       if (hasValidName) {
         if (!nameSeenAt) nameSeenAt = Date.now();
-        const bodyLen = (document.body ? (document.body.innerText || '').trim().length : 0);
-        const hasCoreLabels = /highlights|skills|experience|work authorization|education|summary|responsibilities/i.test(document.body ? (document.body.innerText || '') : '');
+        const elapsed = Date.now() - nameSeenAt;
+        const hasPdfViewer = !!document.querySelector('.react-pdf__Document, .react-pdf__Page, canvas.react-pdf__Page__canvas, dhi-candidate-resume-viewer, [class*="resume-viewer" i]');
+        const pdfText = typeof window.extractDicePdfResumeText === 'function' ? window.extractDicePdfResumeText() : '';
+        const pdfLen = pdfText.trim().length;
 
-        if (bodyLen > 600 && hasCoreLabels && (Date.now() - nameSeenAt) >= 800) {
-          return { ready: true, blocked: false, reason: '' };
-        }
-        if ((Date.now() - nameSeenAt) >= 4500) {
-          return { ready: true, blocked: false, reason: '' };
+        if (pdfLen >= 150) {
+          if (pdfLen !== pdfLenPrev) {
+            pdfLenPrev = pdfLen;
+            pdfStableAt = Date.now();
+          } else if (Date.now() - pdfStableAt >= 500) {
+            return { ready: true, blocked: false, reason: '' };
+          }
+          if (elapsed >= 8000) {
+            return { ready: true, blocked: false, reason: '' };
+          }
+        } else if (hasPdfViewer) {
+          // PDF viewer mounted — wait for react-pdf .textLayer to finish rendering (up to 12s after name)
+          if (elapsed >= 12000) {
+            return { ready: true, blocked: false, reason: '' };
+          }
+        } else {
+          const bodyTxt = document.body ? (document.body.innerText || '') : '';
+          const bodyLen = bodyTxt.trim().length;
+          const hasCoreLabels = /highlights|skills|experience|work authorization|education|summary|responsibilities/i.test(bodyTxt);
+          if (bodyLen > 600 && hasCoreLabels && elapsed >= 3200) {
+            return { ready: true, blocked: false, reason: '' };
+          }
+          if (elapsed >= 6000) {
+            return { ready: true, blocked: false, reason: '' };
+          }
         }
       }
 
@@ -737,7 +993,7 @@
   // Dedicated Scraper for a Dice Candidate Profile Page (/employers/talent-search/profile/...)
   window.scrapeDiceProfilePage = async function(onProgress = null, options = {}) {
     if (options && options.waitForReady) {
-      const waitRes = await waitForDiceProfileReady(options.timeoutMs || 12000);
+      const waitRes = await waitForDiceProfileReady(options.timeoutMs || 20000);
       if (waitRes.blocked) {
         return { __blocked: true, reason: waitRes.reason };
       }
@@ -760,46 +1016,103 @@
     if (name.includes('\n')) name = name.split('\n')[0].trim();
     if (!name || name.length < 2) return null;
 
-    // 2. Title & Current Company (try explicit selectors, then line right below candidate name, strictly rejecting JS snippets!)
+    // 2. Title & Current Company (try explicit selectors, then line right below candidate name, strictly rejecting JS/AddNote snippets!)
+    const isBadTitleLine = (s) => !s || isJsJunkText(s) || /^(dice profile|back to|unbiased|invite|highlights|contact|message|email|phone|skills|preferred title|years of experience|desired work|work authorization|willing to relocate|add\s*tag|add\s*note|note:|commas are restricted|report profile)/i.test(s);
     const titleEl = document.querySelector('[data-cy="candidate-title"], [class*="profile-header"] p, [class*="profile-title"], [class*="designation"]');
     let title = titleEl ? utils.cleanText(titleEl.innerText || titleEl.textContent) : '';
-    if (isJsJunkText(title)) title = '';
+    if (isBadTitleLine(title)) title = '';
 
-    // 3. Extract Full Resume & Career Experience Text FIRST using LIVE DOM .innerText (NEVER detached cloneNode!)
+    // 3. Extract Tier A (pure react-pdf .textLayer) FIRST, then full resume & Messaging-free raw contact text
     if (typeof onProgress === 'function') onProgress(`Analyzing resume document for ${name}...`);
-    const candidateFullText = window.extractCleanDiceResumeText ? window.extractCleanDiceResumeText() : window.cleanDiceResumeText(getLiveInnerText(document.body));
-    const mainCleanText = window.cleanDiceResumeText(getLiveInnerText(document.querySelector('main') || document.body));
+    let pdfResumeText = typeof window.extractDicePdfResumeText === 'function' ? window.extractDicePdfResumeText() : '';
+    let candidateFullText = window.extractCleanDiceResumeText ? window.extractCleanDiceResumeText() : window.cleanDiceResumeText(getLiveInnerText(document.body));
+    let rawContactText = typeof window.extractRawDiceContactText === 'function' ? window.extractRawDiceContactText() : candidateFullText;
+    const mainCleanText = window.cleanDiceResumeText(getCleanVisibleText(document.querySelector('main') || document.body, { forceWalk: true }));
     const excludedPhoneDigits = getExcludedChromePhoneDigits();
 
-    if (!title || title.toLowerCase() === name.toLowerCase() || title.toLowerCase() === 'software professional' || isJsJunkText(title)) {
+    if (!title || title.toLowerCase() === name.toLowerCase() || title.toLowerCase() === 'software professional' || isBadTitleLine(title)) {
       const lines = (mainCleanText || candidateFullText).split('\n').map(l => l.trim()).filter(Boolean);
       const nameIdx = lines.findIndex(l => l.toLowerCase().includes(name.toLowerCase()));
       if (nameIdx >= 0) {
         for (let i = nameIdx + 1; i < Math.min(lines.length, nameIdx + 6); i++) {
           const candLine = lines[i];
-          if (
-            candLine.length >= 4 && candLine.length <= 90 &&
-            !isJsJunkText(candLine) &&
-            !/^(dice profile|back to|unbiased|invite|highlights|contact|message|email|phone|skills|preferred title|years of experience|desired work|work authorization|willing to relocate)/i.test(candLine)
-          ) {
+          if (candLine.length >= 4 && candLine.length <= 90 && !isBadTitleLine(candLine)) {
             title = candLine;
             break;
           }
         }
       }
-      if (!title || isJsJunkText(title)) title = 'Software Professional';
+      if (!title || isBadTitleLine(title)) title = 'Software Professional';
     }
 
-    // 4. Candidate-Scoped Contact Extraction (Personal email/phone -> Contact card -> Reveal buttons)
+    // 4. Strict Contact Priority:
+    //    Tier A: Pure candidate PDF (.react-pdf__Page__textContent.textLayer) -> LOCK immediately if found!
+    //    Tier B: Messaging-free raw profile / Contact card
+    //    Tier C: Inline Resume tab -> Email / Phone reveal buttons
+    const isBlockedRecruiterEmail = (e) => !e || e.includes('coolsofttech') || e.includes('smarthireus');
+    const extractEmailFrom = (txt) => (txt && window.SmartHireUtils && typeof window.SmartHireUtils.extractCandidateEmail === 'function')
+      ? window.SmartHireUtils.extractCandidateEmail(txt)
+      : extractValidDiceCandidateEmails(txt)[0] || '';
+
+    let email = extractEmailFrom(pdfResumeText);
+    let phone = pickFirstValidPhone(pdfResumeText, null);
+
+    // If Tier A missed email or phone, check Tier B (strictly excluding Messaging inbox & chrome)
+    if (isBlockedRecruiterEmail(email) || isDiceRelayEmail(email)) {
+      const tierBEmail = extractEmailFrom(rawContactText || candidateFullText);
+      if (tierBEmail && (isBlockedRecruiterEmail(email) || !isDiceRelayEmail(tierBEmail))) {
+        email = tierBEmail;
+      }
+    }
+    if (!phone) {
+      phone = pickFirstValidPhone(rawContactText || candidateFullText, excludedPhoneDigits);
+    }
+
+    // Tier C1: Unselected inline Resume tab (only if email/phone still missing)
+    if (isBlockedRecruiterEmail(email) || isDiceRelayEmail(email) || !phone) {
+      const resumeTab = findInlineResumeTab();
+      if (resumeTab) {
+        try {
+          const prevLen = (rawContactText || '').length;
+          resumeTab.click();
+          const tabWaitStart = Date.now();
+          while (Date.now() - tabWaitStart < 2500) {
+            await sleep(160);
+            const nextPdf = typeof window.extractDicePdfResumeText === 'function' ? window.extractDicePdfResumeText() : '';
+            const nextRaw = typeof window.extractRawDiceContactText === 'function' ? window.extractRawDiceContactText() : '';
+            if (nextPdf.length > pdfResumeText.length + 100 || nextRaw.length > prevLen + 150) {
+              pdfResumeText = nextPdf;
+              rawContactText = nextRaw;
+              candidateFullText = window.extractCleanDiceResumeText ? window.extractCleanDiceResumeText() : candidateFullText;
+              break;
+            }
+          }
+          if (pdfResumeText) {
+            const pdfE = extractEmailFrom(pdfResumeText);
+            if (pdfE && (isBlockedRecruiterEmail(email) || !isDiceRelayEmail(pdfE))) email = pdfE;
+            if (!phone) phone = pickFirstValidPhone(pdfResumeText, null);
+          }
+          if (isBlockedRecruiterEmail(email) || isDiceRelayEmail(email)) {
+            const rawE = extractEmailFrom(rawContactText || candidateFullText);
+            if (rawE && (isBlockedRecruiterEmail(email) || !isDiceRelayEmail(rawE))) email = rawE;
+          }
+          if (!phone) phone = pickFirstValidPhone(rawContactText || candidateFullText, excludedPhoneDigits);
+        } catch (_) {}
+      }
+    }
+
+    // Tier C2: Email / Phone reveal buttons (only if direct email or phone is still missing)
     if (typeof onProgress === 'function') onProgress(`Extracting verified contact details for ${name}...`);
-    let email = (window.SmartHireUtils && typeof window.SmartHireUtils.extractCandidateEmail === 'function')
-      ? window.SmartHireUtils.extractCandidateEmail(candidateFullText)
-      : '';
-    if (!email || email.includes('coolsofttech') || email.includes('smarthireus')) {
-      email = await window.extractDiceCandidateEmailAsync(candidateFullText);
+    if (isBlockedRecruiterEmail(email) || isDiceRelayEmail(email)) {
+      const asyncEmail = await window.extractDiceCandidateEmailAsync(pdfResumeText || rawContactText || candidateFullText);
+      if (asyncEmail && (isBlockedRecruiterEmail(email) || !isDiceRelayEmail(asyncEmail))) {
+        email = asyncEmail;
+      }
     }
 
-    let phone = await window.extractDiceCandidatePhoneAsync(candidateFullText, excludedPhoneDigits);
+    if (!phone) {
+      phone = await window.extractDiceCandidatePhoneAsync(pdfResumeText || rawContactText || candidateFullText, excludedPhoneDigits);
+    }
     if (phone) phone = formatUsPhone(phone) || phone;
 
     // 5. Highlights: Location, Experience, Work Authorization (parsed from newline-preserved clean text)
@@ -993,15 +1306,16 @@
         let emailEl = card.querySelector('a[href^="mailto:"]');
         let phoneEl = card.querySelector('a[href^="tel:"]');
         let email = emailEl ? emailEl.href.replace(/^mailto:/i, '').split('?')[0].trim().toLowerCase() : null;
-        if (email && (email.includes('coolsofttech') || email.includes('smarthireus') || email.includes('dice.com/'))) {
+        if (email && (email.includes('coolsofttech') || email.includes('smarthireus') || email.endsWith('@dice.com'))) {
           email = null;
         }
         let phone = phoneEl ? pickFirstValidPhone(phoneEl.href.replace(/^tel:/i, ''), excludedChromePhones) : '';
 
-        if (!email && window.SmartHireUtils && typeof window.SmartHireUtils.extractCandidateEmail === 'function') {
-          email = window.SmartHireUtils.extractCandidateEmail(cardText);
+        if ((!email || isDiceRelayEmail(email)) && window.SmartHireUtils && typeof window.SmartHireUtils.extractCandidateEmail === 'function') {
+          const cardEmail = window.SmartHireUtils.extractCandidateEmail(cardText);
+          if (cardEmail && (!email || !isDiceRelayEmail(cardEmail))) email = cardEmail;
         } else if (!email) {
-          const emails = utils.extractEmails(cardText).filter(e => !e.includes('coolsofttech') && !e.includes('smarthireus'));
+          const emails = extractValidDiceCandidateEmails(cardText);
           if (emails.length > 0) email = emails[0];
         }
 
@@ -1267,34 +1581,158 @@
       if (t.length > 250) parts.push(t);
     }
 
-    // 4. Primary live container (<main> if substantive, else document.body live innerText)
-    // NOTE: On attached live DOM elements, Chromium's .innerText ALWAYS omits <script>/<style>/<noscript>
-    // and keeps real \n block newlines.
+    // 4. Primary live container (<main> via safe Messaging-free walk, else document.body children)
     const mainEl = document.querySelector('main, [role="main"]');
-    const mainText = mainEl ? getLiveInnerText(mainEl) : '';
+    const mainText = mainEl ? getCleanVisibleText(mainEl, { forceWalk: true }) : '';
     if (mainText.length > 350) {
       parts.push(mainText);
     } else if (document.body) {
-      // Collect direct body children excluding header/nav/footer/extension/messaging to keep chrome clean
       const directChunks = [];
       Array.from(document.body.children || []).forEach(child => {
         if (isExcludedChromeEl(child)) return;
-        const ct = getLiveInnerText(child);
+        const ct = getCleanVisibleText(child, { forceWalk: true });
         if (ct && ct.length > 10) directChunks.push(ct);
       });
       const joined = directChunks.join('\n\n').trim();
-      parts.push(joined.length > 200 ? joined : getLiveInnerText(document.body));
+      parts.push(joined.length > 200 ? joined : getCleanVisibleText(document.body, { forceWalk: true }));
     }
 
     const combined = parts.filter(Boolean).join('\n\n');
     return window.cleanDiceResumeText(combined);
   };
 
-  // 1-Click Search Auto-Fill for Dice
-  window.smartHireAutoFillSearch = function(param1, param2) {
-    const utils = window.SmartHireUtils;
+  // Clean requisition location string for Dice Location combobox (e.g., "Nashville, TN | Hybrid" -> "Nashville, TN")
+  function cleanDiceSearchLocation(rawLoc) {
+    if (!rawLoc) return '';
+    let s = String(rawLoc).split(/[|•\n]/)[0].trim();
+    s = s.replace(/\s*\((?:hybrid|remote|on-?site|onsite)\)\s*/gi, ' ');
+    s = s.replace(/\s*\b(?:hybrid|on-?site|onsite)\b\s*$/gi, '');
+    s = s.replace(/,\s*US(?:A)?$/i, '').replace(/\s+/g, ' ').trim();
+    if (!s || /^(?:united states|us|usa|n\/a|tbd|anywhere)$/i.test(s)) return '';
+    return s;
+  }
+
+  function buildFreshnessPatterns(days) {
+    const d = Number(days);
+    if (!d || d <= 0) return [];
+    if (d <= 1) return [/\b(?:1\s*day|24\s*hours?|today|past\s*day|last\s*day)\b/i];
+    if (d <= 7) return [/\b(?:7\s*days?|1\s*week|past\s*week|last\s*week)\b/i];
+    if (d <= 14) return [/\b(?:14\s*days?|2\s*weeks?|15\s*days?)\b/i];
+    if (d <= 30) return [/\b(?:30\s*days?|1\s*month|past\s*month|last\s*month)\b/i];
+    if (d <= 90) return [/\b(?:90\s*days?|3\s*months?)\b/i];
+    return [new RegExp(`\\b${d}\\s*days?\\b`, 'i')];
+  }
+
+  async function selectDiceResumeUpdatedDays(days) {
+    const targetDays = Number(days);
+    if (!targetDays || targetDays <= 0) return false;
+    const patterns = buildFreshnessPatterns(targetDays);
+    if (patterns.length === 0) return false;
+
+    const matchOption = (txt) => {
+      const clean = String(txt || '').replace(/\s+/g, ' ').trim();
+      return patterns.some(re => re.test(clean));
+    };
+
+    const findFreshnessControl = () => {
+      // Check native <select>, React Aria combobox/button, or labeled input outside SmartHire drawer
+      const all = Array.from(document.querySelectorAll('select, button, [role="combobox"], input[type="number"], input[type="text"]')).filter(el => {
+        if (el.closest && el.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay')) return false;
+        if (el.getAttribute && (el.getAttribute('aria-label') || '').toLowerCase().includes('messages')) return false;
+        if (el.name === 'keyword' || el.id === 'talent-search-search-filter-pending-location-input') return false;
+        return true;
+      });
+      for (const el of all) {
+        const labelTxt = (
+          el.getAttribute?.('aria-label') || ''
+        ) + ' ' + (
+          el.name || ''
+        ) + ' ' + (
+          el.id || ''
+        ) + ' ' + (
+          el.labels?.[0]?.innerText || ''
+        ) + ' ' + (
+          el.closest?.('div')?.previousElementSibling?.innerText || ''
+        );
+        if (/last\s*updated|resume\s*updated|last\s*active|last\s*modified|updated\s*within|freshness|recency|days\s*since/i.test(labelTxt)) {
+          return el;
+        }
+      }
+      return null;
+    };
+
+    let ctrl = findFreshnessControl();
+
+    // Expand "+ Advanced Search Fields Toggle" if freshness filter is hidden inside Advanced Search
+    if (!ctrl) {
+      const advBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find(el => {
+        if (el.closest && el.closest('#smarthire-copilot-drawer')) return false;
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return /advanced\s*search/i.test(txt);
+      });
+      if (advBtn) {
+        const expanded = advBtn.getAttribute && advBtn.getAttribute('aria-expanded') === 'true';
+        if (!expanded) {
+          advBtn.click();
+          const waitStart = Date.now();
+          while (Date.now() - waitStart < 1000) {
+            await sleep(150);
+            ctrl = findFreshnessControl();
+            if (ctrl) break;
+          }
+        }
+      }
+    }
+
+    if (!ctrl) return false;
+
+    const tag = (ctrl.tagName || '').toUpperCase();
+    if (tag === 'SELECT') {
+      const opt = Array.from(ctrl.options || []).find(o => matchOption(o.text) || matchOption(o.value) || String(o.value) === String(targetDays));
+      if (opt) {
+        ctrl.value = opt.value;
+        ctrl.dispatchEvent(new Event('input', { bubbles: true }));
+        ctrl.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+      return false;
+    }
+
+    if (tag === 'INPUT') {
+      if (ctrl.type === 'number' || /days/i.test(ctrl.placeholder || ctrl.name || '')) {
+        utils.setNativeValue(ctrl, String(targetDays));
+        return true;
+      }
+    }
+
+    // React Aria button / combobox dropdown
+    ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    ctrl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    ctrl.click();
+    const pollStart = Date.now();
+    while (Date.now() - pollStart < 1000) {
+      await sleep(120);
+      const opts = Array.from(document.querySelectorAll('[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [role="option"]')).filter(
+        el => !el.closest || !el.closest('#smarthire-copilot-drawer')
+      );
+      const hit = opts.find(o => matchOption(o.innerText || o.textContent));
+      if (hit) {
+        hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        hit.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        hit.click();
+        await sleep(150);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 1-Click Search Auto-Fill for Dice TalentSearch (/employers/talent-search/search)
+  window.smartHireAutoFillSearch = async function(param1, param2) {
+    const utilsObj = window.SmartHireUtils || utils;
     let query = '';
     let location = '';
+    let maxAgeDays = 30;
 
     if (param1 && typeof param1 === 'object') {
       let rawTitle = param1.title || '';
@@ -1304,79 +1742,183 @@
       }
       query = param1.skillsQuery || param1.query || cleanTitle || '';
       location = param1.location || '';
+      if (typeof param1.maxAgeDays === 'number') maxAgeDays = param1.maxAgeDays;
+      else if (typeof param1.resumeUpdatedDays === 'number') maxAgeDays = param1.resumeUpdatedDays;
     } else {
       query = param1 || '';
       location = param2 || '';
     }
 
-    console.log('[SmartHire Copilot] Auto-filling Dice search:', { query, location });
+    const cleanLoc = cleanDiceSearchLocation(location);
+    console.log('[SmartHire Copilot] Auto-filling Dice search v5.1.4:', { query, location: cleanLoc, maxAgeDays });
 
-    // 1. Locate Query Input
+    const notExtensionOrMsg = (el) => {
+      if (!el) return false;
+      if (el.closest && el.closest('#smarthire-copilot-drawer, #smarthire-dossier-overlay, #smarthire-composer-overlay, #smarthire-bulk-overlay')) return false;
+      const aria = (el.getAttribute && el.getAttribute('aria-label') || '').toLowerCase();
+      if (aria.includes('messages')) return false;
+      return true;
+    };
+
+    // 1. Locate Keyword / Boolean Search input (exact Dice selector: input[name="keyword"])
     const querySelectors = [
+      'input[name="keyword"]',
+      'input[placeholder*="Boolean" i]',
+      'input[placeholder*="Software Engineer OR" i]',
       '#typeaheadInput',
       'input[data-cy="search-input"]',
-      'input[placeholder*="Title, skill"]',
-      'input[placeholder*="Job title, skill"]',
-      'input[placeholder*="Search by"]',
+      'input[placeholder*="Title, skill" i]',
+      'input[placeholder*="Job title, skill" i]',
       'input[name="q"]',
       '#keywords'
     ];
     let queryInput = null;
     for (const sel of querySelectors) {
-      const el = document.querySelector(sel);
+      const el = Array.from(document.querySelectorAll(sel)).find(notExtensionOrMsg);
       if (el) { queryInput = el; break; }
     }
 
-    // 2. Locate Location Input
+    // 2. Locate Location combobox (exact Dice selector: #talent-search-search-filter-pending-location-input)
     const locSelectors = [
+      '#talent-search-search-filter-pending-location-input',
+      'input[name="pendingLocation.original"]',
+      'input[aria-label="Location" i]',
+      'input[placeholder*="City, State or Remote" i]',
       '#google-location-search',
       'input[data-cy="location-input"]',
-      'input[placeholder*="Location"]',
-      'input[placeholder*="City, state"]',
+      'input[placeholder*="Location" i]',
       'input[name="location"]',
       '#location'
     ];
     let locInput = null;
     for (const sel of locSelectors) {
-      const el = document.querySelector(sel);
+      const el = Array.from(document.querySelectorAll(sel)).find(notExtensionOrMsg);
       if (el) { locInput = el; break; }
     }
 
+    const filledParts = [];
     if (queryInput && query) {
-      utils.setNativeValue(queryInput, query);
+      queryInput.focus();
+      utilsObj.setNativeValue(queryInput, query);
+      filledParts.push('Boolean');
+      await sleep(120);
+      queryInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
     }
 
-    if (locInput && location && location !== 'Remote') {
-      utils.setNativeValue(locInput, location);
+    if (locInput && cleanLoc) {
+      const US_STATE_NAMES = {
+        al:'alabama',ak:'alaska',az:'arizona',ar:'arkansas',ca:'california',co:'colorado',ct:'connecticut',
+        de:'delaware',fl:'florida',ga:'georgia',hi:'hawaii',id:'idaho',il:'illinois',in:'indiana',ia:'iowa',
+        ks:'kansas',ky:'kentucky',la:'louisiana',me:'maine',md:'maryland',ma:'massachusetts',mi:'michigan',
+        mn:'minnesota',ms:'mississippi',mo:'missouri',mt:'montana',ne:'nebraska',nv:'nevada',nh:'new hampshire',
+        nj:'new jersey',nm:'new mexico',ny:'new york',nc:'north carolina',nd:'north dakota',oh:'ohio',
+        ok:'oklahoma',or:'oregon',pa:'pennsylvania',ri:'rhode island',sc:'south carolina',sd:'south dakota',
+        tn:'tennessee',tx:'texas',ut:'utah',vt:'vermont',va:'virginia',wa:'washington',wv:'west virginia',
+        wi:'wisconsin',wy:'wyoming',dc:'district of columbia'
+      };
+      const locParts = cleanLoc.split(',').map(p => p.trim().toLowerCase()).filter(Boolean);
+      const locCity = locParts[0] || '';
+      const locState = (locParts[1] || '').replace(/[^a-z\s]/g, '').trim();
+      const locStateName = US_STATE_NAMES[locState] || (locState.length > 2 ? locState : '');
+
+      const matchesTargetLoc = (optText) => {
+        const low = String(optText || '').toLowerCase();
+        if (!low) return false;
+        if (locCity === 'remote') return /\bremote\b/.test(low);
+        if (!locCity || !low.includes(locCity)) return false;
+        if (locState) {
+          const stateCodeRe = new RegExp(`\\b${locState}\\b`);
+          return stateCodeRe.test(low) || (!!locStateName && low.includes(locStateName));
+        }
+        return true;
+      };
+
+      // Clear any stale non-matching location Criteria chip (e.g. "Atlanta, GA, USA (50 miles)")
+      const allBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(notExtensionOrMsg);
+      for (const b of allBtns) {
+        const aria = (b.getAttribute && b.getAttribute('aria-label') || '').toLowerCase();
+        const bTxt = (b.innerText || b.textContent || '').trim();
+        const isRemoveBtn = /remove|delete|close/i.test(aria) || /^[×x✕]$/i.test(bTxt);
+        if (!isRemoveBtn) continue;
+        const chip = b.closest ? b.closest('span, div, li') : null;
+        if (!chip) continue;
+        const chipTxt = (chip.innerText || chip.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!chipTxt || chipTxt.length > 70) continue;
+        if (/^(keyword|email|exclude\s*3rd|third\s*party|relocate|work\s*auth|updated|active)/i.test(chipTxt)) continue;
+        const looksLikeLocChip = /\(\d+\s*miles?\)/i.test(chipTxt) || /,\s*[A-Z]{2},\s*USA\b/i.test(chipTxt);
+        if (looksLikeLocChip && !matchesTargetLoc(chipTxt)) {
+          b.click();
+          await sleep(120);
+        }
+      }
+
+      locInput.focus();
+      utilsObj.setNativeValue(locInput, '');
+      await sleep(80);
+      utilsObj.setNativeValue(locInput, cleanLoc);
+
+      // Strictly scope to Location's own listbox via aria-controls when available,
+      // and NEVER fall back to options[0] (prevents clicking default "Atlanta, GA, USA"!)
+      let locMatched = false;
+      const locWaitStart = Date.now();
+      while (Date.now() - locWaitStart < 2800) {
+        await sleep(150);
+        const lbId = locInput.getAttribute && locInput.getAttribute('aria-controls');
+        let options = [];
+        if (lbId) {
+          const lb = document.getElementById ? document.getElementById(lbId) : null;
+          if (lb && lb.querySelectorAll) {
+            options = Array.from(lb.querySelectorAll('[role="option"]')).filter(notExtensionOrMsg);
+          }
+        }
+        if (options.length === 0) {
+          options = Array.from(document.querySelectorAll('[role="listbox"] [role="option"]')).filter(notExtensionOrMsg);
+        }
+        const match = options.find(o => matchesTargetLoc(o.innerText || o.textContent));
+        if (match) {
+          match.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+          match.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+          match.click();
+          await sleep(180);
+          locMatched = true;
+          break;
+        }
+      }
+      filledParts.push(locMatched ? `Location (${cleanLoc})` : `Location (${cleanLoc} typed — verify chip)`);
     }
 
-    // 3. Locate Search Button
-    const btnSelectors = [
-      'button[data-cy="search-button"]',
-      'button[type="submit"]',
-      '.btn-search',
-      'button[class*="search"]',
-      'button[class*="submit"]'
-    ];
-    let searchBtn = null;
-    for (const sel of btnSelectors) {
-      const el = document.querySelector(sel);
-      if (el) { searchBtn = el; break; }
+    // 3. Set Resume Last Updated freshness filter (default: 30 days)
+    if (maxAgeDays > 0) {
+      const freshnessApplied = await selectDiceResumeUpdatedDays(maxAgeDays);
+      if (freshnessApplied) {
+        filledParts.push(`Updated ≤${maxAgeDays}d`);
+      } else {
+        filledParts.push(`Updated ${maxAgeDays}d (select in +Advanced Search if not visible)`);
+      }
     }
 
-    if (searchBtn) {
+    // 4. Locate Dice Submit Search button (avoid Search messages & SmartHire buttons!)
+    const searchBtn = Array.from(document.querySelectorAll('button[type="submit"], button[aria-label="Search" i], button[data-cy="search-button"]')).find(b => {
+      if (!notExtensionOrMsg(b)) return false;
+      const t = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const a = (b.getAttribute && b.getAttribute('aria-label') || '').toLowerCase();
+      if (a.includes('messages') || a.includes('clear') || a.includes('new search') || t.includes('advanced') || t.includes('clear')) return false;
+      return t === 'search' || a === 'search' || b.getAttribute('data-cy') === 'search-button';
+    });
+
+    if (filledParts.length > 0 && searchBtn) {
       setTimeout(() => {
         searchBtn.click();
-      }, 300);
-      return 'Injected Boolean query and triggered Dice search!';
-    } else if (queryInput) {
+      }, 250);
+      return `Filled ${filledParts.join(', ')} and triggered Dice search!`;
+    } else if (filledParts.length > 0 && queryInput) {
       queryInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-      return 'Injected Boolean query and dispatched Enter key!';
+      return `Filled ${filledParts.join(', ')} and dispatched Enter!`;
     } else {
       const encodedQ = encodeURIComponent(query);
-      const encodedL = encodeURIComponent(location || '');
-      window.location.href = `https://www.dice.com/employer/talent-search?q=${encodedQ}&location=${encodedL}`;
-      return 'Navigating directly to Dice search with query.';
+      const encodedL = encodeURIComponent(cleanLoc);
+      window.location.href = `https://www.dice.com/employers/talent-search/search?q=${encodedQ}&location=${encodedL}`;
+      return 'Navigating to Dice TalentSearch with Boolean query.';
     }
   };
 })();

@@ -435,7 +435,14 @@ function mergeCandidateWithFallback(fullCand, fallback) {
       ? fallback.title
       : 'Software Professional';
   }
-  if (!merged.email && fallback.email) merged.email = fallback.email;
+  const isDiceRelay = (val) => /@([a-z0-9-]+\.)*dice\.com$/i.test(String(val || '').trim());
+  const isCleanFallbackEmail = (val) => {
+    const s = String(val || '').trim().toLowerCase();
+    return s.includes('@') && !s.includes('coolsofttech') && !s.includes('smarthireus') && !s.endsWith('@dice.com');
+  };
+  if ((!merged.email || isDiceRelay(merged.email)) && isCleanFallbackEmail(fallback.email) && (!merged.email || !isDiceRelay(fallback.email))) {
+    merged.email = fallback.email;
+  }
   if (!merged.phone && fallback.phone) merged.phone = fallback.phone;
   if (isBlankOrPlaceholder(fullCand.location, ['United States', 'US', '—']) && !isBlankOrPlaceholder(fallback.location, ['United States', 'US', '—'])) {
     merged.location = fallback.location;
@@ -589,7 +596,7 @@ async function runDiceCrawlLoop(queue, state, delayMs) {
         await bgSleep(1200);
         const detailRes = await sendTabMessageWithDiceInject(workerTabId, {
           action: 'SCRAPE_DICE_PROFILE_DETAIL',
-          timeoutMs: 15000
+          timeoutMs: 22000
         });
 
         if (detailRes && detailRes.blocked) {

@@ -229,7 +229,7 @@ Website: http://www.coolsofttech.com`;
     // 1. Discreet 38px Shield Logo Trigger (No long text strip!)
     const trigger = document.createElement('div');
     trigger.id = 'smarthire-copilot-trigger';
-    trigger.title = 'SmartHire ATS Sourcing Copilot v5.1 (Click to Open)';
+    trigger.title = 'SmartHire ATS Sourcing Copilot v5.1.4 (Click to Open)';
     trigger.innerHTML = `
       <svg width="22" height="22" viewBox="0 0 24 24" fill="#3B82F6">
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
@@ -256,7 +256,7 @@ Website: http://www.coolsofttech.com`;
             <path d="m9 11 2 2 4-4" stroke="#ffffff" stroke-width="2.5" fill="none"/>
           </svg>
           <span style="font-weight:700; font-size:13px; letter-spacing:-0.02em; white-space:nowrap;">SmartHire Copilot</span>
-          <span style="background:#1E293B; color:#93C5FD; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #334155; white-space:nowrap;">v5.1 Live</span>
+          <span style="background:#1E293B; color:#93C5FD; font-size:9.5px; font-weight:700; padding:1px 5px; border-radius:4px; border:1px solid #334155; white-space:nowrap;">v5.1.4 Live</span>
         </div>
         <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
           <button type="button" id="smarthire-drawer-reset" class="smarthire-dock-icon-btn" title="Snap dock back to right side">
@@ -342,6 +342,17 @@ Website: http://www.coolsofttech.com`;
             </button>
 
             <div id="smarthire-req-info" style="margin-top:8px; font-size:11px; color:#475569; background:#F8FAFC; border:1px solid #E2E8F0; padding:8px 10px; border-radius:6px;"></div>
+
+            <div id="smarthire-dice-updated-row" style="display:${window.location.hostname.includes('dice.com') ? 'flex' : 'none'}; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">
+              <label for="smarthire-resume-updated-days" style="font-size:10.5px; font-weight:700; color:#475569; white-space:nowrap;">Resume Last Updated:</label>
+              <select id="smarthire-resume-updated-days" style="font-size:11px; padding:4px 6px; border:1px solid #CBD5E1; border-radius:5px; background:#FFFFFF; color:#0F172A; font-weight:600; cursor:pointer;">
+                <option value="30" selected>Last 30 days</option>
+                <option value="7">Last 7 days</option>
+                <option value="14">Last 14 days</option>
+                <option value="90">Last 90 days</option>
+                <option value="0">Any time</option>
+              </select>
+            </div>
 
             <button type="button" id="smarthire-btn-autosearch" class="smarthire-btn-secondary" style="margin-top:8px;">
               Auto-Fill Search on Current Page
@@ -524,7 +535,7 @@ Website: http://www.coolsofttech.com`;
             <span>✉ Bulk Send JD Email to Selected (<span id="smarthire-bulk-count">0</span>)</span>
           </button>
           <button id="smarthire-btn-import-ats" class="smarthire-btn-primary" style="background:#059669;">
-            🚀 1-Click Import to SmartHire ATS
+            1-Click Import Selected (<span id="smarthire-import-count">0</span>) to SmartHire ATS
           </button>
           <div id="smarthire-import-msg" style="margin-top:6px; font-size:11px; text-align:center; font-weight:600;"></div>
         </div>
@@ -859,7 +870,7 @@ Website: http://www.coolsofttech.com`;
     }
 
     // Auto-fill Search Button
-    document.getElementById('smarthire-btn-autosearch').addEventListener('click', (e) => {
+    document.getElementById('smarthire-btn-autosearch').addEventListener('click', async (e) => {
       if (e) {
         e.preventDefault();
         e.stopPropagation();
@@ -868,16 +879,20 @@ Website: http://www.coolsofttech.com`;
       const title = (selectedJob.title || '').replace(/\(.*?\)/g, '').replace(/\[.*?\]/g, '').trim();
       const skillsQuery = generateBooleanQuery(selectedJob);
       const loc = selectedJob.location || '';
+      const updatedSelect = document.getElementById('smarthire-resume-updated-days');
+      const maxAgeDays = updatedSelect ? (parseInt(updatedSelect.value, 10) || 0) : 30;
       const status = document.getElementById('smarthire-scrape-status');
 
       if (typeof window.smartHireAutoFillSearch === 'function') {
-        const resMsg = window.smartHireAutoFillSearch({
+        if (status) status.innerText = 'Auto-filling Boolean search, location & freshness filter...';
+        const resMsg = await window.smartHireAutoFillSearch({
           title,
           skillsQuery,
           query: skillsQuery,
-          location: loc
+          location: loc,
+          maxAgeDays
         });
-        status.innerText = resMsg || 'Search parameters injected into Monster+!';
+        if (status) status.innerText = resMsg || 'Search parameters injected!';
       }
     });
 
@@ -3819,14 +3834,15 @@ ${(match.interviewQuestions || [
       resultsCard.style.display = 'block';
       countEl.innerText = list.length;
 
-      // Auto-backfill missing contact details or generic location from authentic resume text
+      // Auto-backfill missing contact details or generic location from authentic resume text (and upgrade Dice relay if personal email is in resumeText)
       list.forEach(c => {
         if (c.resumeText && c.resumeText.length > 50) {
-          if (!c.email || c.email === 'Not Disclosed' || c.email.includes('coolsofttech') || c.email.includes('smarthireus')) {
+          const isDiceRelay = (val) => /@([a-z0-9-]+\.)*dice\.com$/i.test(String(val || '').trim());
+          if (!c.email || c.email === 'Not Disclosed' || c.email.includes('coolsofttech') || c.email.includes('smarthireus') || isDiceRelay(c.email)) {
             const e = (window.SmartHireUtils && typeof window.SmartHireUtils.extractCandidateEmail === 'function')
               ? window.SmartHireUtils.extractCandidateEmail(c.resumeText)
               : '';
-            if (e && !e.includes('coolsofttech') && !e.includes('smarthireus')) c.email = e;
+            if (e && !e.includes('coolsofttech') && !e.includes('smarthireus') && (!c.email || !isDiceRelay(c.email) || !isDiceRelay(e))) c.email = e;
           }
           if (!c.phone || c.phone === 'Not Disclosed' || c.phone.length < 7) {
             const p = (window.SmartHireUtils && typeof window.SmartHireUtils.extractCandidatePhone === 'function')
@@ -3987,12 +4003,15 @@ ${(match.interviewQuestions || [
   }
 
   function updateBulkEmailCount() {
+    const selectedCount = scrapedCandidates.filter((_, i) => selectedCandidateIndices.has(i)).length;
     const validCount = scrapedCandidates.filter((c, i) => 
-      (selectedCandidateIndices.size === 0 || selectedCandidateIndices.has(i)) &&
+      selectedCandidateIndices.has(i) &&
       c.email && c.email.includes('@') && !c.email.includes('@monster.talent') && c.email !== 'Not Disclosed'
     ).length;
     const badge = document.getElementById('smarthire-bulk-count');
     if (badge) badge.innerText = validCount;
+    const importBadge = document.getElementById('smarthire-import-count');
+    if (importBadge) importBadge.innerText = selectedCount;
   }
 
   async function copyCandidatesToClipboard() {
@@ -4051,15 +4070,22 @@ ${(match.interviewQuestions || [
       return;
     }
 
+    const selectedCandidates = scrapedCandidates.filter((_, i) => selectedCandidateIndices.has(i));
+    if (selectedCandidates.length === 0) {
+      msg.style.color = '#DC2626';
+      msg.innerText = 'Please select at least 1 candidate to import.';
+      return;
+    }
+
     const targetReqId = selectedJob ? (selectedJob.id || selectedJob.reqId) : null;
     msg.style.color = '#2563EB';
-    msg.innerText = `Ingesting ${scrapedCandidates.length} candidate(s) into SmartHire ATS...`;
+    msg.innerText = `Ingesting ${selectedCandidates.length} selected candidate(s) into SmartHire ATS...`;
 
     try {
       chrome.runtime.sendMessage({
         action: 'BULK_IMPORT_ATS',
         payload: {
-          candidates: scrapedCandidates,
+          candidates: selectedCandidates,
           targetReqId,
           source: window.smartHirePortal || 'Monster+ Flow Studio',
           recruiterEmail: currentUser.email,
