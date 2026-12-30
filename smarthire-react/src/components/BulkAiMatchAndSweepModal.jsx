@@ -249,6 +249,33 @@ export default function BulkAiMatchAndSweepModal({
   const [progressText, setProgressText] = useState('')
   const pollTimerRef = useRef(null)
 
+  // Saved Morning Sweep Presets, Follow-Up Queue & Self-Test Safe Outreach State
+  const [presets, setPresets] = useState([])
+  const [presetNameInput, setPresetNameInput] = useState('')
+  const [showPresetForm, setShowPresetForm] = useState(false)
+  const [followUpData, setFollowUpData] = useState({ items: [], dueCount: 0, awaitingCount: 0, repliedCount: 0 })
+  const [automationSettings, setAutomationSettings] = useState({
+    selfTestOnly: true,
+    alertRecipient: 'omkesh@coolsofttech.com',
+    reverseMatchThreshold: 80,
+    followUpHours: 24
+  })
+  const [isTestingReverseMatch, setIsTestingReverseMatch] = useState(false)
+
+  // 1-Screen Outreach Preview & Approval State
+  const [showOutreachModal, setShowOutreachModal] = useState(false)
+  const [outreachDrafts, setOutreachDrafts] = useState([])
+  const [outreachSelectedIds, setOutreachSelectedIds] = useState(() => new Set())
+  const [activeDraftIdx, setActiveDraftIdx] = useState(0)
+  const [includeSmartScreenNote, setIncludeSmartScreenNote] = useState(false)
+  const [outreachSelfTest, setOutreachSelfTest] = useState(true)
+  const [confirmLiveSend, setConfirmLiveSend] = useState(false)
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false)
+  const [isSendingOutreach, setIsSendingOutreach] = useState(false)
+  const [outreachIsFollowUp, setOutreachIsFollowUp] = useState(false)
+  const [outreachFollowUpIds, setOutreachFollowUpIds] = useState([])
+  const [outreachRowsSource, setOutreachRowsSource] = useState([])
+
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
       clearInterval(pollTimerRef.current)
@@ -360,6 +387,230 @@ export default function BulkAiMatchAndSweepModal({
       setTargetReqId(normalizedJobs[0].id)
     }
   }, [isOpen, initialMode, defaultReqId, normalizedJobs])
+
+  const loadAutomationData = useCallback(async () => {
+    try {
+      const [prRes, fqRes] = await Promise.all([
+        fetch('/api/recruiter/sweep-presets', { cache: 'no-store' }),
+        fetch('/api/recruiter/outreach-followup-queue', { cache: 'no-store' })
+      ])
+      const prData = await readJsonSafe(prRes).catch(() => null)
+      const fqData = await readJsonSafe(fqRes).catch(() => null)
+      if (prData?.success && Array.isArray(prData.presets)) setPresets(prData.presets)
+      if (fqData?.success) {
+        setFollowUpData({
+          items: fqData.items || [],
+          dueCount: fqData.dueCount || 0,
+          awaitingCount: fqData.awaitingCount || 0,
+          repliedCount: fqData.repliedCount || 0
+        })
+        if (fqData.settings) {
+          setAutomationSettings(fqData.settings)
+          setOutreachSelfTest(fqData.settings.selfTestOnly !== false)
+        }
+      }
+    } catch (_) {}
+  }, [])
+
+  useEffect(() => {
+    if (isOpen) loadAutomationData()
+  }, [isOpen, loadAutomationData])
+
+  const handleSavePreset = useCallback(async () => {
+    const folders = []
+    if (scanInbox) folders.push('INBOX')
+    if (scanSpam) folders.push('SPAM')
+    try {
+      const res = await fetch('/api/recruiter/sweep-presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: presetNameInput.trim() || `${activeJob?.title?.slice(0, 26) || keyword || 'Morning Sweep'} (${sinceDays}D)`,
+          targetReqId: cleanJobId(targetReqId),
+          reqTitle: activeJob?.title || '',
+          keyword: keyword.trim(),
+          sinceDays,
+          folders: folders.length > 0 ? folders : ['INBOX', 'SPAM'],
+          maxEmails: scanLimit,
+          minScore
+        })
+      })
+      const data = await readJsonSafe(res)
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'Could not save preset.')
+      setPresets(data.presets || [])
+      setPresetNameInput('')
+      setShowPresetForm(false)
+      setStatusMessage(`Saved morning sweep preset: "${data.preset?.name}".`)
+    } catch (err) {
+      setErrorMessage(err.message || 'Failed saving preset.')
+    }
+  }, [presetNameInput, activeJob, keyword, sinceDays, scanInbox, scanSpam, targetReqId, scanLimit, minScore])
+
+  const handleDeletePreset = useCallback(async (id) => {
+    try {
+      const res = await fetch(`/api/recruiter/sweep-presets/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      const data = await readJsonSafe(res)
+      if (data?.success) setPresets(data.presets || [])
+    } catch (_) {}
+  }, [])
+
+  const handleApplyPreset = useCallback((preset) => {
+    if (!preset) return
+    if (preset.targetReqId) setTargetReqId(cleanJobId(preset.targetReqId))
+    setKeyword(preset.keyword || '')
+    setSinceDays(preset.sinceDays || 7)
+    setScanInbox(!Array.isArray(preset.folders) || preset.folders.includes('INBOX'))
+    setScanSpam(!Array.isArray(preset.folders) || preset.folders.includes('SPAM'))
+    setScanLimit(preset.maxEmails || 100)
+    if (typeof preset.minScore === 'number') setMinScore(preset.minScore)
+    setMode('sweep')
+    setStatusMessage(`Loaded preset "${preset.name}". Click Scan & Rank Live to run.`)
+  }, [])
+
+  const handleOpenOutreachPreview = useCallback(async (overrideRows = null, opts = {}) => {
+    const sourceRows = Array.isArray(overrideRows) && overrideRows.length > 0
+      ? overrideRows
+      : (checkedIds.size > 0
+          ? filteredRows.filter((r) => checkedIds.has(r.itemId))
+          : filteredRows.filter((r) => !r.isHardFailure && (r.score === null || r.score >= 70)).slice(0, 10))
+
+    if (sourceRows.length === 0) {
+      setErrorMessage('Select candidate row(s) or have at least one 70%+ Eligible match before opening outreach preview.')
+      return
+    }
+
+    setOutreachRowsSource(sourceRows)
+    setOutreachIsFollowUp(Boolean(opts.isFollowUp))
+    setOutreachFollowUpIds(Array.isArray(opts.followUpEntryIds) ? opts.followUpEntryIds : [])
+    setIncludeSmartScreenNote(Boolean(opts.includeSmartScreen))
+    setConfirmLiveSend(false)
+    setOutreachSelfTest(automationSettings.selfTestOnly !== false)
+    setShowOutreachModal(true)
+    setIsPreviewLoading(true)
+    setErrorMessage('')
+
+    try {
+      const res = await fetch('/api/recruiter/outreach-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rows: sourceRows,
+          targetReqId: cleanJobId(opts.targetReqId || targetReqId),
+          includeSmartScreenLink: Boolean(opts.includeSmartScreen),
+          isFollowUp: Boolean(opts.isFollowUp),
+          recruiterEmail
+        })
+      })
+      const data = await readJsonSafe(res)
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'Could not generate outreach previews.')
+      setOutreachDrafts(data.drafts || [])
+      setOutreachSelectedIds(new Set((data.drafts || []).map((d) => d.itemId)))
+      setActiveDraftIdx(0)
+    } catch (err) {
+      setErrorMessage(err.message || 'Outreach preview failed.')
+      setShowOutreachModal(false)
+    } finally {
+      setIsPreviewLoading(false)
+    }
+  }, [checkedIds, filteredRows, automationSettings, targetReqId, recruiterEmail])
+
+  const handleToggleSmartScreenNote = useCallback(async (checked) => {
+    setIncludeSmartScreenNote(checked)
+    if (outreachRowsSource.length === 0) return
+    setIsPreviewLoading(true)
+    try {
+      const res = await fetch('/api/recruiter/outreach-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rows: outreachRowsSource,
+          targetReqId: cleanJobId(targetReqId),
+          includeSmartScreenLink: checked,
+          isFollowUp: outreachIsFollowUp,
+          recruiterEmail
+        })
+      })
+      const data = await readJsonSafe(res)
+      if (data?.success) setOutreachDrafts(data.drafts || [])
+    } catch (_) {}
+    finally { setIsPreviewLoading(false) }
+  }, [outreachRowsSource, targetReqId, outreachIsFollowUp, recruiterEmail])
+
+  const handleSendOutreachBatch = useCallback(async () => {
+    const approved = outreachDrafts.filter((d) => outreachSelectedIds.has(d.itemId))
+    if (approved.length === 0) {
+      setErrorMessage('Check at least one draft to send.')
+      return
+    }
+    if (!outreachSelfTest && !confirmLiveSend) {
+      setErrorMessage('Confirm the live external send checkbox before disabling Self-Test Mode.')
+      return
+    }
+
+    setIsSendingOutreach(true)
+    setErrorMessage('')
+    try {
+      const res = await fetch('/api/recruiter/bulk-fit-outreach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          drafts: approved,
+          recruiterEmail,
+          selfTestOnly: outreachSelfTest,
+          isFollowUp: outreachIsFollowUp,
+          followUpEntryIds: outreachFollowUpIds
+        })
+      })
+      const data = await readJsonSafe(res)
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'Outreach dispatch failed.')
+      setShowOutreachModal(false)
+      setStatusMessage(
+        data.testMode
+          ? `Self-Test Complete: ${data.deliveredCount} draft(s) sent ONLY to ${data.deliveredTo} (no external emails sent).`
+          : `Sent ${data.deliveredCount} email(s) via Yahoo SMTP${data.failedCount > 0 ? ` (${data.failedCount} failed)` : ''}. Added to 24h Follow-Up Queue.`
+      )
+      loadAutomationData()
+    } catch (err) {
+      setErrorMessage(err.message || 'Outreach send failed.')
+    } finally {
+      setIsSendingOutreach(false)
+    }
+  }, [outreachDrafts, outreachSelectedIds, outreachSelfTest, confirmLiveSend, recruiterEmail, outreachIsFollowUp, outreachFollowUpIds, loadAutomationData])
+
+  const handleFollowUpAction = useCallback(async (id, status) => {
+    try {
+      const res = await fetch(`/api/recruiter/outreach-followup/${encodeURIComponent(id)}/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, snoozeHours: 24 })
+      })
+      const data = await readJsonSafe(res)
+      if (data?.success) loadAutomationData()
+    } catch (_) {}
+  }, [loadAutomationData])
+
+  const handleTestReverseMatch = useCallback(async () => {
+    setIsTestingReverseMatch(true)
+    setErrorMessage('')
+    try {
+      const res = await fetch('/api/recruiter/reverse-match/test-self', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ minScore: automationSettings.reverseMatchThreshold || 80 })
+      })
+      const data = await readJsonSafe(res)
+      if (!res.ok || !data?.success) throw new Error(data?.error || 'Reverse match test failed.')
+      setStatusMessage(
+        data.emailSent
+          ? `Reverse Match [TEST] digest sent ONLY to omkesh@coolsofttech.com (${data.hitCount} strong hit(s)).`
+          : (data.message || `Found ${data.hitCount} match(es); email not sent.`)
+      )
+    } catch (err) {
+      setErrorMessage(err.message || 'Reverse match test failed.')
+    } finally {
+      setIsTestingReverseMatch(false)
+    }
+  }, [automationSettings.reverseMatchThreshold])
 
   // Run Stage 1 batch AI ranking
   const handleRunBatchMatch = useCallback(async (overrideReqId = null) => {
@@ -833,7 +1084,8 @@ export default function BulkAiMatchAndSweepModal({
             }}>
               {[
                 { id: 'batch', label: `Batch AI Match (${batchSourceCandidates.length})`, icon: <SvgLayers size={13} /> },
-                { id: 'sweep', label: 'Yahoo Email Sweep', icon: <SvgRadar size={13} /> }
+                { id: 'sweep', label: 'Yahoo Email Sweep', icon: <SvgRadar size={13} /> },
+                { id: 'followup', label: `Follow-Up (${followUpData.dueCount > 0 ? `${followUpData.dueCount} Due` : followUpData.awaitingCount})`, icon: <SvgMail size={13} /> }
               ].map((tab) => {
                 const active = mode === tab.id
                 return (
@@ -886,6 +1138,7 @@ export default function BulkAiMatchAndSweepModal({
         </div>
 
         {/* Control Deck: Requisition + Sweep Parameters */}
+        {mode !== 'followup' && (
         <div style={{
           padding: '12px 20px',
           backgroundColor: palette.surfaceAlt,
@@ -1127,6 +1380,89 @@ export default function BulkAiMatchAndSweepModal({
             </button>
           </div>
         </div>
+        )}
+
+        {/* Saved Morning Sweep Presets Bar (Sweep Mode) */}
+        {mode === 'sweep' && (
+          <div style={{
+            padding: '7px 20px',
+            backgroundColor: palette.surface,
+            borderBottom: `1px solid ${palette.borderSoft}`,
+            display: 'flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
+            flexShrink: 0
+          }}>
+            <span style={{ fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: palette.textSubtle, marginRight: 4 }}>
+              Saved Presets:
+            </span>
+            {presets.map((p) => (
+              <div key={p.id} style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '3px 8px',
+                borderRadius: 6,
+                border: `1px solid ${palette.border}`,
+                backgroundColor: palette.surfaceAlt,
+                fontSize: 11,
+                fontWeight: 600,
+                color: palette.text
+              }}>
+                <button
+                  type="button"
+                  onClick={() => handleApplyPreset(p)}
+                  style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', color: palette.text, fontWeight: 600, fontSize: 11 }}
+                  title={`Req #${p.targetReqId || 'Any'} · Keyword: ${p.keyword || 'All'} · ${p.sinceDays}D`}
+                >
+                  {p.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeletePreset(p.id)}
+                  style={{ border: 'none', background: 'transparent', padding: '0 2px', cursor: 'pointer', color: palette.textSubtle, fontSize: 11, fontWeight: 700 }}
+                  title="Delete preset"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            {presets.length === 0 && !showPresetForm && (
+              <span style={{ fontSize: 11, color: palette.textSubtle }}>No saved presets yet. Save a hot req configuration for 1-click morning scans.</span>
+            )}
+            {showPresetForm ? (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
+                <input
+                  value={presetNameInput}
+                  onChange={(e) => setPresetNameInput(e.target.value)}
+                  placeholder="Preset name (e.g. Morning SF)"
+                  style={{ padding: '4px 8px', borderRadius: 5, border: `1px solid ${palette.border}`, fontSize: 11, backgroundColor: palette.inputBg, color: palette.text, width: 170 }}
+                />
+                <button type="button" onClick={handleSavePreset} style={{ padding: '4px 9px', borderRadius: 5, border: 'none', backgroundColor: '#2563EB', color: '#FFF', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}>Save</button>
+                <button type="button" onClick={() => setShowPresetForm(false)} style={{ padding: '4px 7px', borderRadius: 5, border: `1px solid ${palette.border}`, backgroundColor: palette.inputBg, color: palette.textMuted, fontSize: 11, cursor: 'pointer' }}>Cancel</button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowPresetForm(true)}
+                style={{
+                  marginLeft: 'auto',
+                  padding: '3px 9px',
+                  borderRadius: 5,
+                  border: `1px solid ${palette.border}`,
+                  backgroundColor: palette.surfaceAlt,
+                  color: '#2563EB',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                + Save Current Preset
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Animated Multi-Stage Pipeline Telemetry Bar */}
         {(isRunning || activeStageIdx >= 0) && (
@@ -1196,7 +1532,7 @@ export default function BulkAiMatchAndSweepModal({
         )}
 
         {/* Reactive KPI Telemetry Strip */}
-        {rawRows.length > 0 && (
+        {mode !== 'followup' && rawRows.length > 0 && (
           <div style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(6, minmax(0, 1fr))',
@@ -1233,7 +1569,7 @@ export default function BulkAiMatchAndSweepModal({
         )}
 
         {/* Filter & Action Toolbar */}
-        {rawRows.length > 0 && (
+        {mode !== 'followup' && rawRows.length > 0 && (
           <div style={{
             padding: '9px 20px',
             backgroundColor: palette.surface,
@@ -1343,6 +1679,32 @@ export default function BulkAiMatchAndSweepModal({
             <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <button
                 type="button"
+                onClick={() => handleOpenOutreachPreview(null, { isFollowUp: false })}
+                style={{
+                  padding: '5px 11px',
+                  borderRadius: 6,
+                  border: '1px solid #0284C7',
+                  backgroundColor: isLight ? '#E0F2FE' : 'rgba(2,132,199,0.22)',
+                  color: isLight ? '#0369A1' : '#7DD3FC',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5
+                }}
+                title="Preview & approve outreach emails (Self-Test Mode sends strictly to omkesh@coolsofttech.com)"
+              >
+                <SvgMail size={13} />
+                <span>
+                  {checkedIds.size > 0
+                    ? `Email Selected (${checkedIds.size})`
+                    : `Email Fit (${filteredRows.filter((r) => !r.isHardFailure && (r.score === null || r.score >= 70)).slice(0, 10).length})`}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 disabled={isDeepEnriching || !targetReqId}
                 onClick={() => handleRunDeepAi(checkedIds.size > 0 ? Array.from(checkedIds) : [], checkedIds.size > 0 ? 15 : 5)}
                 style={{
@@ -1423,7 +1785,175 @@ export default function BulkAiMatchAndSweepModal({
           </div>
         )}
 
-        {/* Main Workspace: Excel-Style Grid + Slide-Over Inspector */}
+        {/* Main Workspace: Follow-Up Queue OR Excel-Style Grid + Slide-Over Inspector */}
+        {mode === 'followup' ? (
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+            <div style={{
+              padding: '10px 20px',
+              backgroundColor: palette.surfaceAlt,
+              borderBottom: `1px solid ${palette.borderSoft}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '3px 9px',
+                  borderRadius: 5,
+                  backgroundColor: automationSettings.selfTestOnly !== false ? '#EFF6FF' : '#FEF2F2',
+                  border: `1px solid ${automationSettings.selfTestOnly !== false ? '#BFDBFE' : '#FECACA'}`,
+                  color: automationSettings.selfTestOnly !== false ? '#1D4ED8' : '#B91C1C'
+                }}>
+                  {automationSettings.selfTestOnly !== false
+                    ? `Self-Test Mode ON (${automationSettings.alertRecipient || 'omkesh@coolsofttech.com'})`
+                    : 'LIVE EXTERNAL EMAIL MODE'}
+                </span>
+                <span style={{ fontSize: 11.5, color: palette.textMuted }}>
+                  Due Now (24h+ & 75%+): <strong>{followUpData.dueCount}</strong> · Awaiting: <strong>{followUpData.awaitingCount}</strong> · Replied: <strong>{followUpData.repliedCount}</strong>
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={isTestingReverseMatch}
+                  onClick={handleTestReverseMatch}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    border: '1px solid #4F46E5',
+                    backgroundColor: isLight ? '#EEF2FF' : 'rgba(79,70,229,0.2)',
+                    color: isLight ? '#4338CA' : '#C7D2FE',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: isTestingReverseMatch ? 'wait' : 'pointer'
+                  }}
+                >
+                  {isTestingReverseMatch ? 'Scanning Open Reqs...' : 'Test Reverse Match Digest (Self)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={loadAutomationData}
+                  style={{
+                    padding: '6px 11px',
+                    borderRadius: 6,
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.inputBg,
+                    color: palette.text,
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+            <div style={{ flex: 1, overflow: 'auto' }}>
+              <table style={{ width: '100%', minWidth: 960, borderCollapse: 'collapse', fontSize: 11.5, textAlign: 'left' }}>
+                <thead>
+                  <tr style={{ backgroundColor: palette.headerBg, color: isLight ? '#334155' : '#CBD5E1', fontSize: 10, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}` }}>Candidate / Vendor</th>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}` }}>Recipient</th>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}`, textAlign: 'center' }}>Score</th>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}` }}>Requisition</th>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}`, textAlign: 'center' }}>Mode</th>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}` }}>Sent</th>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}` }}>Follow-Up Status</th>
+                    <th style={{ padding: '8px 10px', border: `1px solid ${palette.border}` }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {followUpData.items.map((item, idx) => (
+                    <tr key={item.id} style={{ backgroundColor: idx % 2 === 0 ? palette.surface : palette.rowAlt }}>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}`, fontWeight: 700, color: palette.text }}>
+                        <div>{item.candidateName}</div>
+                        <div style={{ fontSize: 10, fontWeight: 500, color: palette.textSubtle }}>{item.recipientLabel}</div>
+                      </td>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}`, color: palette.textMuted, fontSize: 11 }}>
+                        <div>{item.intendedRecipientEmail || item.recipientEmail}</div>
+                        {item.testMode && <div style={{ fontSize: 9.5, color: '#2563EB' }}>Delivered to: {item.recipientEmail}</div>}
+                      </td>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}`, textAlign: 'center', fontWeight: 800, color: (item.matchScore || 0) >= 75 ? '#047857' : palette.textMuted }}>
+                        {typeof item.matchScore === 'number' ? `${item.matchScore}%` : '--'}
+                      </td>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}`, color: palette.text }}>
+                        {item.targetReqId ? `#${item.targetReqId} · ` : ''}{item.reqTitle || '—'}
+                      </td>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}`, textAlign: 'center' }}>
+                        <span style={{ fontSize: 9.5, fontWeight: 700, padding: '2px 6px', borderRadius: 4, backgroundColor: item.testMode ? '#EFF6FF' : '#ECFDF5', color: item.testMode ? '#1D4ED8' : '#047857', border: `1px solid ${item.testMode ? '#BFDBFE' : '#A7F3D0'}` }}>
+                          {item.testMode ? 'Self-Test' : 'Live'}
+                        </span>
+                      </td>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}`, color: palette.textSubtle }}>
+                        {formatShortDate(item.sentAt)} ({item.hoursSinceSent}h ago)
+                      </td>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}` }}>
+                        {item.status === 'replied' ? (
+                          <span style={{ color: '#047857', fontWeight: 700 }}>Replied</span>
+                        ) : item.isDueNow ? (
+                          <span style={{ color: '#B45309', fontWeight: 800 }}>Follow-Up Due</span>
+                        ) : item.status === 'followed_up' ? (
+                          <span style={{ color: '#4338CA', fontWeight: 700 }}>Followed Up</span>
+                        ) : (
+                          <span style={{ color: palette.textMuted }}>Due in {Math.max(0, item.dueInHours)}h</span>
+                        )}
+                      </td>
+                      <td style={{ padding: '7px 10px', border: `1px solid ${palette.border}` }}>
+                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                          {item.status !== 'replied' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenOutreachPreview([{
+                                  itemId: item.itemId || item.id,
+                                  candidateId: item.candidateId,
+                                  name: item.candidateName,
+                                  email: item.recipientType === 'candidate' ? item.intendedRecipientEmail : '',
+                                  vendorEmail: item.recipientType === 'vendor' ? item.intendedRecipientEmail : '',
+                                  vendorName: item.vendorName || '',
+                                  score: item.matchScore,
+                                  role: item.reqTitle
+                                }], { isFollowUp: true, followUpEntryIds: [item.id], targetReqId: item.targetReqId || targetReqId })}
+                                style={{ padding: '3px 7px', borderRadius: 4, border: 'none', backgroundColor: '#2563EB', color: '#FFF', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}
+                              >
+                                Follow Up
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFollowUpAction(item.id, 'replied')}
+                                style={{ padding: '3px 7px', borderRadius: 4, border: `1px solid ${palette.border}`, backgroundColor: palette.inputBg, color: '#047857', fontSize: 10, fontWeight: 700, cursor: 'pointer' }}
+                              >
+                                Replied
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleFollowUpAction(item.id, 'snoozed')}
+                                style={{ padding: '3px 7px', borderRadius: 4, border: `1px solid ${palette.border}`, backgroundColor: palette.inputBg, color: palette.textMuted, fontSize: 10, fontWeight: 600, cursor: 'pointer' }}
+                              >
+                                +24h
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {followUpData.items.length === 0 && (
+                    <tr>
+                      <td colSpan={8} style={{ padding: 36, textAlign: 'center', color: palette.textSubtle, border: `1px solid ${palette.border}` }}>
+                        No outreach logged yet. Run Batch Match or Yahoo Sweep, click Email Fit, and test-send to omkesh@coolsofttech.com first.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
         <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden', position: 'relative' }}>
           <div style={{ flex: 1, overflow: 'auto', minWidth: 0 }}>
             {rawRows.length === 0 ? (
@@ -1993,6 +2523,238 @@ export default function BulkAiMatchAndSweepModal({
             </div>
           )}
         </div>
+        )}
+
+        {/* 1-Screen Outreach Preview & Approval Overlay (Self-Test Mode ON by default) */}
+        {showOutreachModal && (
+          <div
+            onClick={() => setShowOutreachModal(false)}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 60,
+              backgroundColor: 'rgba(2, 6, 23, 0.72)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 18
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: 'min(1040px, 94vw)',
+                height: 'min(640px, 84vh)',
+                backgroundColor: palette.surface,
+                borderRadius: 12,
+                border: `1px solid ${palette.border}`,
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+                boxShadow: '0 24px 64px rgba(2, 6, 23, 0.45)'
+              }}
+            >
+              <div style={{ padding: '12px 18px', backgroundColor: '#0B1220', color: '#F8FAFC', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 700 }}>
+                    {outreachIsFollowUp ? 'Follow-Up Email Preview & Approval' : 'Outreach Preview & Approval (Yahoo SMTP Queue)'}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#94A3B8', marginTop: 2 }}>
+                    Auto-detects Direct Candidate vs C2C Vendor · Chunks of 5 · 1.8s delay between sends
+                  </div>
+                </div>
+                <button type="button" onClick={() => setShowOutreachModal(false)} style={{ background: 'transparent', border: 'none', color: '#CBD5E1', cursor: 'pointer' }}>
+                  <SvgClose />
+                </button>
+              </div>
+
+              {/* Prominent Safety Mode Banner */}
+              <div style={{
+                padding: '9px 18px',
+                backgroundColor: outreachSelfTest ? '#EFF6FF' : '#FEF2F2',
+                borderBottom: `1px solid ${outreachSelfTest ? '#BFDBFE' : '#FECACA'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 11.5,
+                color: outreachSelfTest ? '#1E3A8A' : '#991B1B'
+              }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 700, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={outreachSelfTest}
+                    onChange={(e) => { setOutreachSelfTest(e.target.checked); setConfirmLiveSend(false) }}
+                    style={{ accentColor: '#2563EB' }}
+                  />
+                  <span>
+                    {outreachSelfTest
+                      ? `SELF-TEST MODE ON — Redirects ALL emails strictly to ${automationSettings.alertRecipient || 'omkesh@coolsofttech.com'} (no external emails sent)`
+                      : 'SELF-TEST MODE OFF — Emails will be delivered to REAL external recipients'}
+                  </span>
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={includeSmartScreenNote}
+                    onChange={(e) => handleToggleSmartScreenNote(e.target.checked)}
+                    style={{ accentColor: '#2563EB' }}
+                  />
+                  <span>Include AI Video Screening mention</span>
+                </label>
+              </div>
+
+              {isPreviewLoading ? (
+                <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: palette.textSubtle, fontSize: 13 }}>
+                  Generating personalized templates...
+                </div>
+              ) : (
+                <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+                  <div style={{ width: 310, borderRight: `1px solid ${palette.border}`, overflowY: 'auto', backgroundColor: palette.surfaceAlt }}>
+                    {outreachDrafts.map((d, idx) => {
+                      const checked = outreachSelectedIds.has(d.itemId)
+                      const active = idx === activeDraftIdx
+                      return (
+                        <div
+                          key={d.itemId || idx}
+                          onClick={() => setActiveDraftIdx(idx)}
+                          style={{
+                            padding: '10px 12px',
+                            borderBottom: `1px solid ${palette.borderSoft}`,
+                            backgroundColor: active ? (isLight ? '#EFF6FF' : 'rgba(37,99,235,0.2)') : 'transparent',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            gap: 8,
+                            alignItems: 'flex-start'
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => {
+                              setOutreachSelectedIds((prev) => {
+                                const next = new Set(prev)
+                                if (next.has(d.itemId)) next.delete(d.itemId)
+                                else next.add(d.itemId)
+                                return next
+                              })
+                            }}
+                            style={{ marginTop: 3, accentColor: '#2563EB' }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 12, fontWeight: 700, color: palette.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {d.candidateName}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: palette.textSubtle, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {d.toEmail || 'No email found'}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
+                              <span style={{
+                                fontSize: 9.5,
+                                fontWeight: 700,
+                                padding: '1px 5px',
+                                borderRadius: 3,
+                                backgroundColor: d.recipientType === 'vendor' ? '#FFFBEB' : '#ECFDF5',
+                                color: d.recipientType === 'vendor' ? '#B45309' : '#047857',
+                                border: `1px solid ${d.recipientType === 'vendor' ? '#FDE68A' : '#A7F3D0'}`
+                              }}>
+                                {d.recipientLabel}
+                              </span>
+                              {typeof d.matchScore === 'number' && (
+                                <span style={{ fontSize: 9.5, fontWeight: 800, color: '#2563EB' }}>{d.matchScore}%</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  <div style={{ flex: 1, padding: 16, display: 'flex', flexDirection: 'column', gap: 10, overflowY: 'auto' }}>
+                    {outreachDrafts[activeDraftIdx] && (
+                      <>
+                        <div style={{ fontSize: 11, color: palette.textSubtle }}>
+                          <strong>Intended To:</strong> {outreachDrafts[activeDraftIdx].toEmail || 'Missing email'} ({outreachDrafts[activeDraftIdx].recipientLabel})
+                          {outreachSelfTest && (
+                            <span style={{ color: '#2563EB', fontWeight: 700 }}> → Redirected to {automationSettings.alertRecipient || 'omkesh@coolsofttech.com'}</span>
+                          )}
+                        </div>
+                        <input
+                          value={outreachDrafts[activeDraftIdx].subject}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setOutreachDrafts((prev) => prev.map((d, i) => i === activeDraftIdx ? { ...d, subject: val } : d))
+                          }}
+                          style={{ padding: '7px 10px', borderRadius: 6, border: `1px solid ${palette.border}`, backgroundColor: palette.inputBg, color: palette.text, fontSize: 12.5, fontWeight: 700 }}
+                        />
+                        <textarea
+                          value={outreachDrafts[activeDraftIdx].text}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setOutreachDrafts((prev) => prev.map((d, i) => i === activeDraftIdx ? { ...d, text: val, html: undefined } : d))
+                          }}
+                          style={{ flex: 1, minHeight: 260, padding: 12, borderRadius: 6, border: `1px solid ${palette.border}`, backgroundColor: palette.inputBg, color: palette.text, fontSize: 12.5, lineHeight: 1.5, fontFamily: 'inherit', resize: 'none' }}
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div style={{
+                padding: '10px 18px',
+                borderTop: `1px solid ${palette.borderSoft}`,
+                backgroundColor: palette.surfaceAlt,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap'
+              }}>
+                <div>
+                  {!outreachSelfTest && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 700, color: '#B91C1C', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={confirmLiveSend} onChange={(e) => setConfirmLiveSend(e.target.checked)} />
+                      <span>I confirm sending real emails to external recipients</span>
+                    </label>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowOutreachModal(false)}
+                    style={{ padding: '7px 13px', borderRadius: 6, border: `1px solid ${palette.border}`, backgroundColor: palette.inputBg, color: palette.text, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSendingOutreach || outreachSelectedIds.size === 0 || (!outreachSelfTest && !confirmLiveSend)}
+                    onClick={handleSendOutreachBatch}
+                    style={{
+                      padding: '7px 16px',
+                      borderRadius: 6,
+                      border: 'none',
+                      backgroundColor: outreachSelfTest ? '#2563EB' : '#DC2626',
+                      color: '#FFFFFF',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: isSendingOutreach ? 'wait' : 'pointer'
+                    }}
+                  >
+                    {isSendingOutreach
+                      ? 'Sending via Yahoo SMTP...'
+                      : outreachSelfTest
+                        ? `Approve & Send Self-Test (${outreachSelectedIds.size})`
+                        : `Approve & Send Live (${outreachSelectedIds.size})`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Footer Summary Bar */}
         <div style={{

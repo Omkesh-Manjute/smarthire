@@ -633,3 +633,342 @@ export function rankBatchCandidates({ candidates = [], job = {}, evaluateCandida
 
   return enriched;
 }
+
+const PERSONAL_EMAIL_DOMAINS = new Set([
+  'gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'icloud.com',
+  'live.com', 'aol.com', 'proton.me', 'protonmail.com', 'me.com', 'ymail.com', 'msn.com'
+]);
+
+function escapeHtml(str = '') {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Filter active US requisitions (excludes India & 4-digit InfoOrigin items).
+ */
+export function filterEligibleUsOpenJobs(jobs = [], isJobActiveFn = null) {
+  const seen = new Set();
+  const out = [];
+  for (const j of (jobs || [])) {
+    if (!j) continue;
+    if (typeof isJobActiveFn === 'function' && !isJobActiveFn(j)) continue;
+    const rawId = String(j.id || j.jobId || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+    if (!rawId || seen.has(rawId)) continue;
+    const locStr = String(j.location || '').toLowerCase();
+    const srcStr = `${j.source || ''} ${j.originalSource || ''} ${j.client || ''} ${j.customer || ''} ${j.company || ''}`.toLowerCase();
+    const isIndia =
+      String(j.country || '').toLowerCase() === 'india' ||
+      j.countryId === '76415c4c-6968-454c-aabc-36c68a9b1f06' ||
+      /\b(india|pune|delhi|new delhi|noida|gurgaon|gurugram|hyderabad|bangalore|bengaluru|mumbai|chennai|kolkata|ahmedabad|gondia|nagpur|indore|jaipur|chandigarh)\b/i.test(locStr);
+    const isInfoOrigin = srcStr.includes('infoorigin') || srcStr.includes('info origin') || srcStr.includes('staffingorigin') || rawId.length === 4;
+    if (isIndia || isInfoOrigin) continue;
+    seen.add(rawId);
+    out.push({ job: j, rawId });
+  }
+  return out;
+}
+
+/**
+ * Reverse Match: score a single candidate against ALL open US requisitions using the local deterministic engine.
+ * Zero LLM cost, fast enough to run automatically on every newly harvested resume.
+ */
+export function findTopMatchingReqsForCandidate(candidate, openJobs = [], evaluateCandidateFn, { minScore = 80, maxResults = 3, isJobActiveFn = null } = {}) {
+  if (!candidate || typeof evaluateCandidateFn !== 'function') {
+    return { bestMatch: null, strongMatches: [], allScoredCount: 0 };
+  }
+  const eligible = filterEligibleUsOpenJobs(openJobs, isJobActiveFn);
+  const scored = [];
+  for (const { job, rawId } of eligible) {
+    try {
+      const ev = evaluateCandidateFn(candidate, job) || {};
+      const score = typeof ev.score === 'number' && Number.isFinite(ev.score)
+        ? Math.max(0, Math.min(100, Math.round(ev.score)))
+        : 0;
+      const matchingSkills = Array.isArray(ev.requiredSkills?.matched) ? ev.requiredSkills.matched : [];
+      const missingSkills = Array.isArray(ev.requiredSkills?.notDemonstrated) ? ev.requiredSkills.notDemonstrated : [];
+      scored.push({
+        reqId: rawId,
+        title: job.title || job.positionTitle || `Req #${rawId}`,
+        client: job.client || job.customer || 'Direct Client',
+        location: job.location || 'US',
+        workMode: job.workMode || job.type || '',
+        score,
+        fitCategory: ev.fitCategory || (score >= 85 ? 'Strong Fit' : score >= 70 ? 'Good Fit' : score >= 50 ? 'Partial Fit' : 'Weak Fit'),
+        isHardFailure: Boolean(ev.isHardFailure),
+        recommendation: ev.recommendation || 'Hold for Verification',
+        eligibilityStatus: ev.eligibilityStatus || '',
+        matchingSkills: matchingSkills.slice(0, 6),
+        missingSkills: missingSkills.slice(0, 4)
+      });
+    } catch (_) {}
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.isHardFailure !== b.isHardFailure) return a.isHardFailure ? 1 : -1;
+    return b.matchingSkills.length - a.matchingSkills.length;
+  });
+
+  const bestMatch = scored[0] || null;
+  const strongMatches = scored
+    .filter((m) => m.score >= minScore && !m.isHardFailure)
+    .slice(0, maxResults);
+
+  return { bestMatch, strongMatches, allScoredCount: scored.length };
+}
+
+/**
+ * Auto-detect whether an outreach email should go to a C2C Vendor or directly to the Candidate.
+ */
+export function classifyOutreachRecipient(row = {}) {
+  const candEmail = String(row.email || '').toLowerCase().trim();
+  const vendorEmail = String(row.vendorEmail || '').toLowerCase().trim();
+  const vendorName = String(row.vendorName || '').trim();
+  const vendorDomain = vendorEmail.includes('@') ? vendorEmail.split('@')[1] : '';
+  const hasSeparateVendor = Boolean(vendorEmail && vendorEmail.includes('@') && vendorEmail !== candEmail);
+  const vendorLooksCorporate = Boolean(vendorDomain && !PERSONAL_EMAIL_DOMAINS.has(vendorDomain));
+  const vendorNameLooksAgency = /\b(tech|soft|info|solutions?|systems?|consulting|staffing|talent|inc|llc|corp|group|global|it|services|ventures|analytics|circuits)\b/i.test(vendorName);
+
+  const isVendor = hasSeparateVendor || (!candEmail && vendorEmail && (vendorLooksCorporate || vendorNameLooksAgency));
+
+  if (isVendor) {
+    return {
+      recipientType: 'vendor',
+      recipientLabel: 'C2C Vendor',
+      toEmail: vendorEmail,
+      recipientName: vendorName || vendorEmail.split('@')[0] || 'Team'
+    };
+  }
+
+  const effectiveEmail = (candEmail && candEmail.includes('@')) ? candEmail : vendorEmail;
+  return {
+    recipientType: 'candidate',
+    recipientLabel: 'Direct Candidate',
+    toEmail: effectiveEmail || '',
+    recipientName: String(row.name || '').trim() || 'Candidate'
+  };
+}
+
+/**
+ * Build crisp institutional outreach draft (zero emojis, zero internal bill rate leak).
+ */
+export function buildOutreachDraft({
+  row = {},
+  job = {},
+  recruiterName = 'Omkesh Manjute',
+  recruiterSignature = '',
+  includeSmartScreenLink = false,
+  isFollowUp = false
+}) {
+  const classification = classifyOutreachRecipient(row);
+  const reqId = String(job?.id || job?.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+  const jobTitle = String(job?.title || job?.positionTitle || row.role || 'IT Specialist').trim();
+  const jobLocation = String(job?.location || 'United States').trim();
+  const workMode = String(job?.workMode || job?.type || '').trim();
+  const candName = String(row.name || 'Candidate').trim();
+  const topSkills = (Array.isArray(job?.skills) && job.skills.length > 0 ? job.skills : (row.matchingSkills || [])).slice(0, 6);
+  const sig = String(recruiterSignature || `With Regards,\n${recruiterName}\nSmartHire Team`).trim();
+  const screenLine = includeSmartScreenLink
+    ? '\nIf you are interested, please reply confirming your details and we will share your quick AI Video Screening link right away.'
+    : '';
+  const screenLineHtml = includeSmartScreenLink
+    ? '<p style="margin:12px 0;color:#1e293b;">If interested, please reply confirming your details and we will send your quick AI Video Screening link right away.</p>'
+    : '';
+
+  if (classification.recipientType === 'vendor') {
+    const firstWord = classification.recipientName.split(/\s+/)[0] || 'Team';
+    const subject = isFollowUp
+      ? `Follow-Up: ${candName} — ${jobTitle}${reqId ? ` (Req #${reqId})` : ''}`
+      : `Rate & Availability Request: ${candName} — ${jobTitle}${reqId ? ` (Req #${reqId})` : ''}`;
+
+    const text = [
+      `Hi ${firstWord},`,
+      '',
+      isFollowUp
+        ? `Following up on our earlier note regarding your submitted consultant ${candName} for the ${jobTitle} opportunity${reqId ? ` (Req #${reqId})` : ''} in ${jobLocation}${workMode ? ` (${workMode})` : ''}.`
+        : `Thank you for sharing ${candName}'s profile. It aligns well with our active ${jobTitle} opening${reqId ? ` (Req #${reqId})` : ''} in ${jobLocation}${workMode ? ` (${workMode})` : ''}.`,
+      '',
+      'To move forward quickly, please confirm the following details:',
+      '- Best all-inclusive C2C hourly rate',
+      '- Current visa / work authorization status and validity',
+      '- Current city/state and relocation/onsite availability',
+      '- Earliest interview availability and notice period',
+      ...(topSkills.length > 0 ? ['', `Key skills prioritized: ${topSkills.join(', ')}`] : []),
+      screenLine,
+      '',
+      sig
+    ].join('\n').replace(/\n{3,}/g, '\n\n');
+
+    const html = `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;color:#0f172a;line-height:1.55;">
+        <p style="margin:0 0 12px;">Hi ${escapeHtml(firstWord)},</p>
+        <p style="margin:0 0 12px;">${isFollowUp
+          ? `Following up on our earlier note regarding your submitted consultant <strong>${escapeHtml(candName)}</strong> for the <strong>${escapeHtml(jobTitle)}</strong> opportunity${reqId ? ` (Req #${escapeHtml(reqId)})` : ''} in ${escapeHtml(jobLocation)}${workMode ? ` (${escapeHtml(workMode)})` : ''}.`
+          : `Thank you for sharing <strong>${escapeHtml(candName)}</strong>'s profile. It aligns well with our active <strong>${escapeHtml(jobTitle)}</strong> opening${reqId ? ` (Req #${escapeHtml(reqId)})` : ''} in ${escapeHtml(jobLocation)}${workMode ? ` (${escapeHtml(workMode)})` : ''}.`
+        }</p>
+        <p style="margin:0 0 8px;">To move forward quickly, please confirm:</p>
+        <ul style="margin:0 0 12px;padding-left:18px;color:#1e293b;">
+          <li>Best all-inclusive C2C hourly rate</li>
+          <li>Current visa / work authorization status and validity</li>
+          <li>Current city/state and relocation/onsite availability</li>
+          <li>Earliest interview availability and notice period</li>
+        </ul>
+        ${topSkills.length > 0 ? `<p style="margin:0 0 12px;color:#334155;"><strong>Key skills prioritized:</strong> ${escapeHtml(topSkills.join(', '))}</p>` : ''}
+        ${screenLineHtml}
+        <p style="margin:16px 0 0;white-space:pre-line;color:#334155;">${escapeHtml(sig)}</p>
+      </div>`;
+
+    return { ...classification, subject, text, html };
+  }
+
+  const candFirst = candName.split(/\s+/)[0] || 'there';
+  const subject = isFollowUp
+    ? `Follow-Up: ${jobTitle} Opportunity${reqId ? ` (Req #${reqId})` : ''}`
+    : `${jobTitle} Opportunity — ${jobLocation}${reqId ? ` (Req #${reqId})` : ''}`;
+
+  const text = [
+    `Hi ${candFirst},`,
+    '',
+    isFollowUp
+      ? `Following up on our earlier message about the ${jobTitle} role${reqId ? ` (Req #${reqId})` : ''} in ${jobLocation}${workMode ? ` (${workMode})` : ''}. Are you still open to exploring this position?`
+      : `I reviewed your resume and your background aligns well with our active ${jobTitle} opportunity${reqId ? ` (Req #${reqId})` : ''} in ${jobLocation}${workMode ? ` (${workMode})` : ''}.`,
+    ...(topSkills.length > 0 ? ['', `Core skills required: ${topSkills.join(', ')}`] : []),
+    '',
+    'If interested, please reply with:',
+    '- Current location and comfort with the work mode',
+    '- Work authorization status',
+    '- Expected hourly rate (W2 / C2C / 1099)',
+    '- Availability for a brief introductory call',
+    screenLine,
+    '',
+    sig
+  ].join('\n').replace(/\n{3,}/g, '\n\n');
+
+  const html = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;color:#0f172a;line-height:1.55;">
+      <p style="margin:0 0 12px;">Hi ${escapeHtml(candFirst)},</p>
+      <p style="margin:0 0 12px;">${isFollowUp
+        ? `Following up on our earlier message about the <strong>${escapeHtml(jobTitle)}</strong> role${reqId ? ` (Req #${escapeHtml(reqId)})` : ''} in ${escapeHtml(jobLocation)}${workMode ? ` (${escapeHtml(workMode)})` : ''}. Are you still open to exploring this position?`
+        : `I reviewed your resume and your background aligns well with our active <strong>${escapeHtml(jobTitle)}</strong> opportunity${reqId ? ` (Req #${escapeHtml(reqId)})` : ''} in ${escapeHtml(jobLocation)}${workMode ? ` (${escapeHtml(workMode)})` : ''}.`
+      }</p>
+      ${topSkills.length > 0 ? `<p style="margin:0 0 12px;color:#334155;"><strong>Core skills required:</strong> ${escapeHtml(topSkills.join(', '))}</p>` : ''}
+      <p style="margin:0 0 8px;">If interested, please reply with:</p>
+      <ul style="margin:0 0 12px;padding-left:18px;color:#1e293b;">
+        <li>Current location and comfort with the work mode</li>
+        <li>Work authorization status</li>
+        <li>Expected hourly rate (W2 / C2C / 1099)</li>
+        <li>Availability for a brief introductory call</li>
+      </ul>
+      ${screenLineHtml}
+      <p style="margin:16px 0 0;white-space:pre-line;color:#334155;">${escapeHtml(sig)}</p>
+    </div>`;
+
+  return { ...classification, subject, text, html };
+}
+
+/**
+ * Hard server-side safety gate for self-testing.
+ * When selfTestOnly !== false, EVERY email is redirected strictly to selfTestRecipient.
+ */
+export function applySelfTestSafety({
+  toEmail,
+  recipientType = 'candidate',
+  recipientLabel = 'Direct Candidate',
+  candidateName = '',
+  subject = '',
+  text = '',
+  html = '',
+  selfTestOnly = true,
+  selfTestRecipient = 'omkesh@coolsofttech.com'
+}) {
+  if (!selfTestOnly) {
+    return { actualTo: toEmail, subject, text, html, redirected: false };
+  }
+  const safeTarget = String(selfTestRecipient || 'omkesh@coolsofttech.com').trim();
+  const safeSubject = `[TEST -> Intended: ${toEmail || 'unknown'}] ${subject}`;
+  const bannerText = [
+    '--- SMARTHIRE SELF-TEST MODE ---',
+    `Intended Recipient: ${toEmail || 'none'} (${recipientLabel})`,
+    `Candidate: ${candidateName || 'N/A'}`,
+    'No external email was sent. Only omkesh@coolsofttech.com received this copy.',
+    '--------------------------------',
+    ''
+  ].join('\n');
+  const bannerHtml = `
+    <div style="margin:0 0 16px;padding:12px 14px;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:12px;color:#1e3a8a;">
+      <div style="font-weight:700;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">SmartHire Self-Test Mode (No External Email Sent)</div>
+      <div><strong>Intended Recipient:</strong> ${escapeHtml(toEmail || 'none')} (${escapeHtml(recipientLabel)})</div>
+      <div><strong>Candidate:</strong> ${escapeHtml(candidateName || 'N/A')}</div>
+    </div>`;
+
+  return {
+    actualTo: safeTarget,
+    subject: safeSubject,
+    text: `${bannerText}${text}`,
+    html: `${bannerHtml}${html}`,
+    redirected: true
+  };
+}
+
+/**
+ * Evaluate outreach follow-up reminder queue and auto-detect replies from newly ingested records.
+ */
+export function evaluateFollowUpQueue(outreachLog = [], candidatesStore = [], { nowMs = Date.now(), followUpHours = 24 } = {}) {
+  const emailLatestSeen = new Map();
+  for (const c of (candidatesStore || [])) {
+    if (!c) continue;
+    const ts = new Date(c.updatedAt || c.createdAt || 0).getTime();
+    if (!Number.isFinite(ts) || ts <= 0) continue;
+    for (const addr of [c.email, c.vendorEmail]) {
+      const clean = String(addr || '').toLowerCase().trim();
+      if (!clean || !clean.includes('@')) continue;
+      if (ts > (emailLatestSeen.get(clean) || 0)) emailLatestSeen.set(clean, ts);
+    }
+  }
+
+  let autoRepliedCount = 0;
+  const enriched = (outreachLog || []).map((entry) => {
+    const sentTs = new Date(entry.sentAt || 0).getTime() || nowMs;
+    const dueTs = new Date(entry.followUpDueAt || (sentTs + followUpHours * 3600000)).getTime();
+    const targetAddr = String(entry.intendedRecipientEmail || entry.recipientEmail || '').toLowerCase().trim();
+    const latestFromTarget = emailLatestSeen.get(targetAddr) || 0;
+
+    let status = entry.status || 'awaiting_reply';
+    let repliedAt = entry.repliedAt || null;
+    if (status === 'awaiting_reply' && !entry.testMode && targetAddr && latestFromTarget > sentTs + 60000) {
+      status = 'replied';
+      repliedAt = new Date(latestFromTarget).toISOString();
+      autoRepliedCount++;
+    }
+
+    const hoursSinceSent = Math.max(0, Math.round(((nowMs - sentTs) / 3600000) * 10) / 10);
+    const dueInHours = Math.round(((dueTs - nowMs) / 3600000) * 10) / 10;
+    const isDueNow = status === 'awaiting_reply' && (Number(entry.matchScore || 0) >= 75) && nowMs >= dueTs;
+
+    return {
+      ...entry,
+      status,
+      repliedAt,
+      hoursSinceSent,
+      dueInHours,
+      isDueNow
+    };
+  });
+
+  const dueNow = enriched.filter((e) => e.isDueNow);
+  const awaitingReply = enriched.filter((e) => e.status === 'awaiting_reply');
+  const replied = enriched.filter((e) => e.status === 'replied');
+
+  return {
+    items: enriched,
+    dueNow,
+    awaitingCount: awaitingReply.length,
+    dueCount: dueNow.length,
+    repliedCount: replied.length,
+    autoRepliedCount
+  };
+}

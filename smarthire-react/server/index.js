@@ -38,7 +38,12 @@ import SmartHireMatchingEngine from './matching_engine.cjs'
 import {
   rankBatchCandidates,
   suggestReqFromSubject,
-  detectCrossVendorDuplicates
+  detectCrossVendorDuplicates,
+  findTopMatchingReqsForCandidate,
+  classifyOutreachRecipient,
+  buildOutreachDraft,
+  applySelfTestSafety,
+  evaluateFollowUpQueue
 } from './bulkMatchHelpers.js'
 import {
   evaluateCandidateLocationMatch,
@@ -15376,6 +15381,10 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
   );
 
   const ingested = [];
+  const strongReverseHits = [];
+  const automationState = loadSweepAutomation();
+  const revThreshold = Number(automationState.settings?.reverseMatchThreshold) || 80;
+
   for (const item of eligiblePool) {
     const candEmail = String(item.email || '').toLowerCase().trim();
     const candName = String(item.name || '').toLowerCase().trim();
@@ -15395,6 +15404,25 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
     if (!alreadyExists) {
       const nowMs = Date.now();
       const candId = `cand-email-${nowMs}-${Math.floor(Math.random()*900+100)}`;
+
+      // Reverse Match: score against ALL active open US reqs using local deterministic engine (0 LLM cost)
+      const revMatch = findTopMatchingReqsForCandidate(
+        {
+          id: candId,
+          name: item.name,
+          role: item.role,
+          location: item.location,
+          skills: item.skills,
+          experience: item.experience,
+          visaStatus: item.visaStatus,
+          resumeText: item.resumeText || ''
+        },
+        activeJobs,
+        computeDeterministicFit,
+        { minScore: revThreshold, maxResults: 3, isJobActiveFn: isJobActiveAndOpen }
+      );
+      const topStrong = revMatch.strongMatches[0] || null;
+
       const newCand = {
         id: candId,
         candidate_id: candId,
@@ -15420,14 +15448,16 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         notes: item.isSpamRecovery
-          ? `RECOVERED FROM YAHOO SPAM FOLDER: Filtered out by email provider.${item.suggestedReqTitle ? ` Suggested match: ${item.suggestedReqTitle}.` : ' Added to General Talent Pool.'}`
-          : `Ingested from Yahoo inbox.${item.suggestedReqTitle ? ` Suggested match: ${item.suggestedReqTitle}.` : ' Added to General Talent Pool.'}`,
-        suggestedReqId: item.suggestedReqId || null,
-        suggestedReqTitle: item.suggestedReqTitle || null,
+          ? `RECOVERED FROM YAHOO SPAM FOLDER: Filtered out by email provider.${topStrong ? ` Reverse Match ${topStrong.score}%: Req #${topStrong.reqId} ${topStrong.title}.` : item.suggestedReqTitle ? ` Suggested match: ${item.suggestedReqTitle}.` : ' Added to General Talent Pool.'}`
+          : `Ingested from Yahoo inbox.${topStrong ? ` Reverse Match ${topStrong.score}%: Req #${topStrong.reqId} ${topStrong.title}.` : item.suggestedReqTitle ? ` Suggested match: ${item.suggestedReqTitle}.` : ' Added to General Talent Pool.'}`,
+        suggestedReqId: topStrong?.reqId || item.suggestedReqId || null,
+        suggestedReqTitle: topStrong?.title || item.suggestedReqTitle || null,
+        reverseMatchScore: topStrong?.score || revMatch.bestMatch?.score || null,
+        reverseMatches: revMatch.strongMatches,
         targetReqId: null,
-        matchScore: null,
-        matchedJobTitle: item.matchedJobTitle || 'General Talent Pool',
-        matchedJobClient: item.matchedJobClient || 'Talent Pool',
+        matchScore: topStrong?.score || null,
+        matchedJobTitle: topStrong ? `${topStrong.title} (Reverse Match)` : (item.matchedJobTitle || 'General Talent Pool'),
+        matchedJobClient: topStrong?.client || item.matchedJobClient || 'Talent Pool',
         matchedJobRate: null,
         resumeText: item.resumeText || '',
         resumeHash: item.resumeHash || '',
@@ -15445,23 +15475,43 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
       // Cloud Persistence: Synchronize scraped candidate metadata to Firebase Firestore atsCandidates
       saveCandidateToFirestore(newCand).catch(() => {});
 
-      // Notification for newly ingested scraped resume
-      notificationsStore.unshift({
-        id: `notif-scraped-${newCand.id}-${Date.now()}`,
-        type: 'candidate_scraped',
-        candidateId: newCand.id,
-        candidateName: newCand.name || newCand.email,
-        candidateEmail: newCand.email,
-        role: newCand.role,
-        targetReqId: null,
-        matchedJobTitle: 'General Talent Pool',
-        matchScore: null,
-        isMatched: false,
-        message: `New resume ingested: ${newCand.name || newCand.email} (${newCand.role || 'Specialist'}) added to General Talent Pool.`,
-        createdAt: new Date().toISOString(),
-        read: false,
-        assignedRecruiters: [recruiterEmail, 'omkesh@coolsofttech.com']
-      });
+      // Bell Notification: high-priority Strong Reverse Match alert (80%+) OR standard scraped notice
+      if (topStrong) {
+        strongReverseHits.push({ candidate: newCand, match: topStrong, folderLabel: item.isSpamRecovery ? 'Spam' : 'Inbox' });
+        notificationsStore.unshift({
+          id: `notif-revmatch-${newCand.id}-${Date.now()}`,
+          type: 'strong_reverse_match',
+          candidateId: newCand.id,
+          candidateName: newCand.name || newCand.email,
+          candidateEmail: newCand.email,
+          role: newCand.role,
+          targetReqId: topStrong.reqId,
+          matchedJobTitle: topStrong.title,
+          matchScore: topStrong.score,
+          isMatched: true,
+          message: `New ${topStrong.score}% match arrived in ${item.isSpamRecovery ? 'Spam' : 'Inbox'}: ${newCand.name || newCand.email} matches Req #${topStrong.reqId} (${topStrong.title})`,
+          createdAt: new Date().toISOString(),
+          read: false,
+          assignedRecruiters: [recruiterEmail || 'omkesh@coolsofttech.com', 'omkesh@coolsofttech.com']
+        });
+      } else {
+        notificationsStore.unshift({
+          id: `notif-scraped-${newCand.id}-${Date.now()}`,
+          type: 'candidate_scraped',
+          candidateId: newCand.id,
+          candidateName: newCand.name || newCand.email,
+          candidateEmail: newCand.email,
+          role: newCand.role,
+          targetReqId: null,
+          matchedJobTitle: 'General Talent Pool',
+          matchScore: null,
+          isMatched: false,
+          message: `New resume ingested: ${newCand.name || newCand.email} (${newCand.role || 'Specialist'}) added to General Talent Pool.`,
+          createdAt: new Date().toISOString(),
+          read: false,
+          assignedRecruiters: [recruiterEmail, 'omkesh@coolsofttech.com']
+        });
+      }
     }
   }
 
@@ -15470,11 +15520,20 @@ async function syncEmailResumesInternal(recruiterEmail = 'omkesh@coolsofttech.co
     saveNotifications();
   }
 
+  // Send single Yahoo SMTP digest alert strictly to configured alertRecipient (default omkesh@coolsofttech.com)
+  if (strongReverseHits.length > 0) {
+    sendReverseMatchDigestEmail(strongReverseHits, {
+      isTest: Boolean(automationState.settings?.selfTestOnly !== false),
+      alertRecipient: automationState.settings?.alertRecipient || 'omkesh@coolsofttech.com'
+    }).catch((e) => console.warn('[ReverseMatchAlert] notice:', e.message));
+  }
+
   return {
     success: true,
     ingestedCount: ingested.length,
     inboxCount: ingested.filter(c => !c.isSpamRecovery).length,
     spamCount: ingested.filter(c => c.isSpamRecovery).length,
+    strongMatchCount: strongReverseHits.length,
     candidates: ingested
   };
 }
@@ -18037,7 +18096,496 @@ app.post('/api/recruiter/email-sweep/import', express.json(), async (req, res) =
   }
 });
 
-// 5. POST /api/recruiter/monster/send-outreach (Strictly Yahoo / Recruiter Personal SMTP — Never Hostinger Relay)
+// ═══════════════════════════════════════════════════════════════════════════════
+// SWEEP AUTOMATION STORE (Presets + 24h Follow-Up Queue + Safe Self-Test Flag)
+// ═══════════════════════════════════════════════════════════════════════════════
+const SWEEP_AUTOMATION_FILE = path.join(__dirname, 'data', 'sweep_automation.json');
+
+function defaultSweepAutomation() {
+  return {
+    settings: {
+      selfTestOnly: true, // NON-NEGOTIABLE default: send ONLY to omkesh@coolsofttech.com until explicitly disabled
+      alertRecipient: 'omkesh@coolsofttech.com',
+      reverseMatchThreshold: 80,
+      followUpHours: 24
+    },
+    presets: [],
+    outreachLog: []
+  };
+}
+
+function loadSweepAutomation() {
+  try {
+    if (fs.existsSync(SWEEP_AUTOMATION_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SWEEP_AUTOMATION_FILE, 'utf8'));
+      const base = defaultSweepAutomation();
+      return {
+        settings: { ...base.settings, ...(parsed?.settings || {}) },
+        presets: Array.isArray(parsed?.presets) ? parsed.presets : [],
+        outreachLog: Array.isArray(parsed?.outreachLog) ? parsed.outreachLog : []
+      };
+    }
+  } catch (err) {
+    console.warn('[SweepAutomation] load notice:', err.message);
+  }
+  return defaultSweepAutomation();
+}
+
+function saveSweepAutomation(state) {
+  try {
+    const dir = path.dirname(SWEEP_AUTOMATION_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const trimmed = {
+      settings: state.settings,
+      presets: (state.presets || []).slice(0, 50),
+      outreachLog: (state.outreachLog || []).slice(0, 500),
+      updatedAt: new Date().toISOString()
+    };
+    const tmp = `${SWEEP_AUTOMATION_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(trimmed, null, 2));
+    fs.renameSync(tmp, SWEEP_AUTOMATION_FILE);
+  } catch (err) {
+    console.warn('[SweepAutomation] save notice:', err.message);
+  }
+}
+
+async function sendReverseMatchDigestEmail(hits = [], { isTest = true, alertRecipient = 'omkesh@coolsofttech.com' } = {}) {
+  if (!Array.isArray(hits) || hits.length === 0) return { sent: false, reason: 'No strong hits' };
+  const targetEmail = String(alertRecipient || 'omkesh@coolsofttech.com').trim();
+  const yahoo = resolveRecruiterYahooConfig('omkesh@coolsofttech.com');
+  if (!yahoo.appPassword) return { sent: false, reason: 'Yahoo SMTP password missing' };
+  if (getSmtpCooldownRemainingMs(yahoo.fromEmail) > 0) return { sent: false, reason: 'Yahoo SMTP cooldown active' };
+
+  const nodemailer = await import('nodemailer').catch(() => null);
+  if (!nodemailer) return { sent: false, reason: 'Nodemailer unavailable' };
+  const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
+  const transporter = createTransport({
+    host: yahoo.smtpHost,
+    port: yahoo.port,
+    secure: yahoo.isSecure,
+    auth: { user: yahoo.fromEmail, pass: yahoo.appPassword },
+    tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000
+  });
+
+  const top = hits[0];
+  const prefix = isTest ? '[TEST] ' : '';
+  const subject = hits.length === 1
+    ? `${prefix}New ${top.match.score}% ${top.match.title} match in ${top.folderLabel}: ${top.candidate.name}`
+    : `${prefix}${hits.length} Strong Reverse Matches (80%+) Arrived in Yahoo`;
+
+  const esc = (s = '') => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const rowsHtml = hits.slice(0, 10).map((h) => `
+    <tr>
+      <td style="padding:8px 10px;border:1px solid #cbd5e1;font-weight:700;">${esc(h.candidate.name)}</td>
+      <td style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#047857;">${h.match.score}%</td>
+      <td style="padding:8px 10px;border:1px solid #cbd5e1;">#${esc(h.match.reqId)} ${esc(h.match.title)}</td>
+      <td style="padding:8px 10px;border:1px solid #cbd5e1;">${esc(h.folderLabel)}</td>
+      <td style="padding:8px 10px;border:1px solid #cbd5e1;">${esc(h.candidate.visaStatus || 'Not Specified')}</td>
+      <td style="padding:8px 10px;border:1px solid #cbd5e1;">${esc((h.match.matchingSkills || []).slice(0, 4).join(', '))}</td>
+    </tr>`).join('');
+
+  const textLines = hits.slice(0, 10).map((h) =>
+    `- ${h.match.score}% | ${h.candidate.name} (${h.folderLabel}) -> Req #${h.match.reqId} ${h.match.title} | Visa: ${h.candidate.visaStatus || 'Not Specified'} | Skills: ${(h.match.matchingSkills || []).slice(0, 4).join(', ')}`
+  );
+
+  const html = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#0f172a;font-size:13px;">
+      ${isTest ? '<div style="margin-bottom:12px;padding:10px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:6px;color:#1e3a8a;font-weight:600;">SELF-TEST REVERSE MATCH ALERT — Delivered strictly to omkesh@coolsofttech.com</div>' : ''}
+      <h3 style="margin:0 0 8px;">SmartHire Reverse Match Alert (${hits.length})</h3>
+      <p style="margin:0 0 12px;color:#475569;">Incoming Yahoo resume(s) automatically scored against all active US requisitions via matching_engine.cjs:</p>
+      <table style="border-collapse:collapse;width:100%;font-size:12px;">
+        <thead>
+          <tr style="background:#f1f5f9;text-align:left;">
+            <th style="padding:8px 10px;border:1px solid #cbd5e1;">Candidate</th>
+            <th style="padding:8px 10px;border:1px solid #cbd5e1;text-align:center;">Score</th>
+            <th style="padding:8px 10px;border:1px solid #cbd5e1;">Matched Requisition</th>
+            <th style="padding:8px 10px;border:1px solid #cbd5e1;">Folder</th>
+            <th style="padding:8px 10px;border:1px solid #cbd5e1;">Visa</th>
+            <th style="padding:8px 10px;border:1px solid #cbd5e1;">Matched Skills</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <p style="margin:14px 0 0;"><a href="https://smarthireus.com/inbox?tab=candidates" style="color:#2563eb;font-weight:700;">Open SmartHire Candidate Database</a></p>
+    </div>`;
+
+  const info = await transporter.sendMail({
+    from: `"${yahoo.displayName || 'SmartHire Alerts'}" <${yahoo.fromEmail}>`,
+    to: targetEmail,
+    subject,
+    text: `SmartHire Reverse Match Alert (${hits.length})\n\n${textLines.join('\n')}\n\nOpen: https://smarthireus.com/inbox?tab=candidates`,
+    html
+  });
+  return { sent: true, messageId: info?.messageId, to: targetEmail, subject };
+}
+
+// GET / POST Settings (Self-Test Mode defaults strictly to true)
+app.get('/api/recruiter/sweep-automation/settings', (req, res) => {
+  const state = loadSweepAutomation();
+  res.json({ success: true, settings: state.settings });
+});
+
+app.post('/api/recruiter/sweep-automation/settings', express.json(), (req, res) => {
+  const state = loadSweepAutomation();
+  const body = req.body || {};
+  state.settings = {
+    selfTestOnly: typeof body.selfTestOnly === 'boolean' ? body.selfTestOnly : state.settings.selfTestOnly,
+    alertRecipient: String(body.alertRecipient || state.settings.alertRecipient || 'omkesh@coolsofttech.com').trim(),
+    reverseMatchThreshold: Math.max(50, Math.min(98, parseInt(body.reverseMatchThreshold ?? state.settings.reverseMatchThreshold ?? 80, 10) || 80)),
+    followUpHours: Math.max(1, Math.min(168, parseInt(body.followUpHours ?? state.settings.followUpHours ?? 24, 10) || 24))
+  };
+  saveSweepAutomation(state);
+  res.json({ success: true, settings: state.settings });
+});
+
+// Presets CRUD: Save morning hot-req sweep presets
+app.get('/api/recruiter/sweep-presets', (req, res) => {
+  const state = loadSweepAutomation();
+  res.json({ success: true, presets: state.presets });
+});
+
+app.post('/api/recruiter/sweep-presets', express.json(), (req, res) => {
+  const { name, targetReqId = '', reqTitle = '', keyword = '', sinceDays = 7, folders = ['INBOX', 'SPAM'], maxEmails = 100, minScore = 70 } = req.body || {};
+  const label = String(name || `${reqTitle || keyword || 'Sweep'} (${sinceDays}D)`).trim().slice(0, 60);
+  const state = loadSweepAutomation();
+  const preset = {
+    id: `pr-${Date.now()}-${Math.floor(Math.random() * 900 + 100)}`,
+    name: label,
+    targetReqId: String(targetReqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim(),
+    reqTitle: String(reqTitle || '').trim(),
+    keyword: String(keyword || '').trim(),
+    sinceDays: Math.max(1, Math.min(90, parseInt(sinceDays, 10) || 7)),
+    folders: Array.isArray(folders) && folders.length > 0 ? folders : ['INBOX', 'SPAM'],
+    maxEmails: Math.max(10, Math.min(250, parseInt(maxEmails, 10) || 100)),
+    minScore: Math.max(0, Math.min(95, parseInt(minScore, 10) || 0)),
+    createdAt: new Date().toISOString()
+  };
+  state.presets.unshift(preset);
+  saveSweepAutomation(state);
+  res.json({ success: true, preset, presets: state.presets });
+});
+
+app.delete('/api/recruiter/sweep-presets/:id', (req, res) => {
+  const state = loadSweepAutomation();
+  const before = state.presets.length;
+  state.presets = state.presets.filter((p) => p.id !== req.params.id);
+  if (state.presets.length !== before) saveSweepAutomation(state);
+  res.json({ success: true, presets: state.presets });
+});
+
+// Follow-Up Reminder Queue (auto-detects replies & surfaces 24h overdue 75%+ outreach)
+app.get('/api/recruiter/outreach-followup-queue', (req, res) => {
+  const state = loadSweepAutomation();
+  const evaluated = evaluateFollowUpQueue(state.outreachLog, candidatesStore || [], {
+    followUpHours: state.settings.followUpHours || 24
+  });
+  if (evaluated.autoRepliedCount > 0) {
+    state.outreachLog = evaluated.items.map(({ isDueNow, hoursSinceSent, dueInHours, ...rest }) => rest);
+    saveSweepAutomation(state);
+  }
+  res.json({
+    success: true,
+    settings: state.settings,
+    ...evaluated
+  });
+});
+
+app.post('/api/recruiter/outreach-followup/:id/update', express.json(), (req, res) => {
+  const { status, snoozeHours = 24 } = req.body || {};
+  const state = loadSweepAutomation();
+  const entry = state.outreachLog.find((e) => e.id === req.params.id);
+  if (!entry) return res.status(404).json({ success: false, error: 'Follow-up item not found.' });
+  if (status === 'replied') {
+    entry.status = 'replied';
+    entry.repliedAt = new Date().toISOString();
+  } else if (status === 'snoozed') {
+    entry.status = 'awaiting_reply';
+    entry.followUpDueAt = new Date(Date.now() + (parseInt(snoozeHours, 10) || 24) * 3600000).toISOString();
+  } else if (status === 'awaiting_reply') {
+    entry.status = 'awaiting_reply';
+  }
+  saveSweepAutomation(state);
+  res.json({ success: true, entry });
+});
+
+// POST /api/recruiter/outreach-preview
+// Generates exact institutional Candidate vs C2C Vendor drafts for 1-screen approval.
+app.post('/api/recruiter/outreach-preview', express.json({ limit: '5mb' }), async (req, res) => {
+  try {
+    const { rows = [], targetReqId = '', includeSmartScreenLink = false, isFollowUp = false, recruiterEmail = 'omkesh@coolsofttech.com' } = req.body || {};
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ success: false, error: 'Select at least one candidate to preview outreach.' });
+    }
+    await loadJobsFromDisk();
+    const cleanReq = String(targetReqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+    const targetJob = cleanReq
+      ? (jobsStore || []).find((j) => String(j.id || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim() === cleanReq)
+      : null;
+    const yahoo = resolveRecruiterYahooConfig(recruiterEmail);
+    const state = loadSweepAutomation();
+
+    const drafts = rows.slice(0, 25).map((row) => {
+      const d = buildOutreachDraft({
+        row,
+        job: targetJob || { id: cleanReq, title: row.role || 'Open Requisition', skills: row.skills || [] },
+        recruiterName: yahoo.displayName || 'Omkesh Manjute',
+        recruiterSignature: yahoo.signature || '',
+        includeSmartScreenLink: Boolean(includeSmartScreenLink),
+        isFollowUp: Boolean(isFollowUp)
+      });
+      return {
+        itemId: row.itemId || row.candidateId || row.email,
+        candidateId: row.candidateId || null,
+        candidateName: row.name || 'Candidate',
+        vendorName: row.vendorName || '',
+        matchScore: typeof row.score === 'number' ? row.score : (row.matchScore || null),
+        targetReqId: cleanReq || null,
+        reqTitle: targetJob ? (targetJob.title || targetJob.positionTitle) : (row.role || 'Open Position'),
+        ...d
+      };
+    });
+
+    return res.json({
+      success: true,
+      selfTestOnly: state.settings.selfTestOnly !== false,
+      alertRecipient: state.settings.alertRecipient || 'omkesh@coolsofttech.com',
+      senderEmail: yahoo.fromEmail,
+      drafts
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/recruiter/bulk-fit-outreach
+// Strict Yahoo-Only SMTP queue (chunks of 5, 1800ms delay, 1 retry).
+// Hard Self-Test Safety: when selfTestOnly !== false, ALL emails go ONLY to omkesh@coolsofttech.com!
+app.post('/api/recruiter/bulk-fit-outreach', express.json({ limit: '5mb' }), async (req, res) => {
+  try {
+    const {
+      drafts = [],
+      recruiterEmail = 'omkesh@coolsofttech.com',
+      selfTestOnly = true,
+      isFollowUp = false,
+      followUpEntryIds = []
+    } = req.body || {};
+
+    if (!Array.isArray(drafts) || drafts.length === 0) {
+      return res.status(400).json({ success: false, error: 'No approved outreach drafts provided.' });
+    }
+
+    const yahoo = resolveRecruiterYahooConfig(recruiterEmail);
+    if (!yahoo.appPassword) {
+      return res.status(400).json({ success: false, error: `Yahoo SMTP credentials missing for ${yahoo.fromEmail}.` });
+    }
+    if (getSmtpCooldownRemainingMs(yahoo.fromEmail) > 0) {
+      return res.status(429).json({
+        success: false,
+        error: `Yahoo mailbox ${yahoo.fromEmail} is in cooldown. Wait ~${Math.ceil(getSmtpCooldownRemainingMs(yahoo.fromEmail) / 60000)}m.`
+      });
+    }
+
+    const nodemailer = await import('nodemailer').catch(() => null);
+    if (!nodemailer) return res.status(500).json({ success: false, error: 'Email library unavailable.' });
+    const createTransport = nodemailer.default?.createTransport || nodemailer.createTransport;
+    const state = loadSweepAutomation();
+    const safeSelfRecipient = state.settings.alertRecipient || 'omkesh@coolsofttech.com';
+    const enforceSelfTest = selfTestOnly !== false;
+
+    const transporter = createTransport({
+      pool: true,
+      maxConnections: 1,
+      maxMessages: 20,
+      host: yahoo.smtpHost,
+      port: yahoo.port,
+      secure: yahoo.isSecure,
+      auth: { user: yahoo.fromEmail, pass: yahoo.appPassword },
+      tls: { rejectUnauthorized: false, minVersion: 'TLSv1.2' },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000
+    });
+
+    const delivered = [];
+    const failed = [];
+    const batch = drafts.slice(0, 25);
+    const chunkSize = 5;
+
+    for (let i = 0; i < batch.length; i += chunkSize) {
+      const slice = batch.slice(i, i + chunkSize);
+      for (const draft of slice) {
+        const intendedTo = String(draft.toEmail || '').trim();
+        if (!intendedTo && !enforceSelfTest) {
+          failed.push({ itemId: draft.itemId, candidateName: draft.candidateName, error: 'Missing recipient email' });
+          continue;
+        }
+        const safePayload = applySelfTestSafety({
+          toEmail: intendedTo || 'missing@example.com',
+          recipientType: draft.recipientType || 'candidate',
+          recipientLabel: draft.recipientLabel || (draft.recipientType === 'vendor' ? 'C2C Vendor' : 'Direct Candidate'),
+          candidateName: draft.candidateName || '',
+          subject: draft.subject || 'SmartHire Opportunity',
+          text: draft.text || '',
+          html: draft.html || `<pre style="font-family:sans-serif;white-space:pre-wrap;">${String(draft.text || '').replace(/</g, '&lt;')}</pre>`,
+          selfTestOnly: enforceSelfTest,
+          selfTestRecipient: safeSelfRecipient
+        });
+
+        let ok = false;
+        let lastErr = '';
+        for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+          try {
+            await transporter.sendMail({
+              from: `"${yahoo.displayName || 'Omkesh Manjute'}" <${yahoo.fromEmail}>`,
+              to: safePayload.actualTo,
+              subject: safePayload.subject,
+              text: safePayload.text,
+              html: safePayload.html
+            });
+            ok = true;
+          } catch (sendErr) {
+            lastErr = sendErr.message || 'SMTP error';
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 4000));
+          }
+        }
+
+        if (ok) {
+          const sentAt = new Date().toISOString();
+          const dueAt = new Date(Date.now() + (state.settings.followUpHours || 24) * 3600000).toISOString();
+          const logEntry = {
+            id: `out-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`,
+            itemId: draft.itemId || '',
+            candidateId: draft.candidateId || null,
+            candidateName: draft.candidateName || 'Candidate',
+            vendorName: draft.vendorName || '',
+            recipientEmail: safePayload.actualTo,
+            intendedRecipientEmail: intendedTo,
+            recipientType: draft.recipientType || 'candidate',
+            recipientLabel: draft.recipientLabel || 'Direct Candidate',
+            targetReqId: draft.targetReqId || null,
+            reqTitle: draft.reqTitle || '',
+            matchScore: typeof draft.matchScore === 'number' ? draft.matchScore : null,
+            subject: safePayload.subject,
+            sentAt,
+            followUpDueAt: dueAt,
+            testMode: enforceSelfTest,
+            status: 'awaiting_reply',
+            repliedAt: null,
+            followUpCount: isFollowUp ? 1 : 0
+          };
+          state.outreachLog.unshift(logEntry);
+          delivered.push(logEntry);
+        } else {
+          failed.push({ itemId: draft.itemId, candidateName: draft.candidateName, error: lastErr });
+        }
+
+        if (batch.length > 1) await new Promise((r) => setTimeout(r, 1800));
+      }
+      if (i + chunkSize < batch.length) await new Promise((r) => setTimeout(r, 1800));
+    }
+
+    // Mark parent follow-up entries if this was a follow-up send
+    if (isFollowUp && Array.isArray(followUpEntryIds) && followUpEntryIds.length > 0) {
+      const idSet = new Set(followUpEntryIds);
+      for (const item of state.outreachLog) {
+        if (idSet.has(item.id)) {
+          item.status = 'followed_up';
+          item.followUpCount = (item.followUpCount || 0) + 1;
+        }
+      }
+    }
+
+    try { transporter.close(); } catch (_) {}
+    if (delivered.length > 0) saveSweepAutomation(state);
+
+    return res.json({
+      success: delivered.length > 0 || failed.length === 0,
+      testMode: enforceSelfTest,
+      deliveredTo: enforceSelfTest ? safeSelfRecipient : 'intended_recipients',
+      deliveredCount: delivered.length,
+      failedCount: failed.length,
+      delivered,
+      failed
+    });
+  } catch (err) {
+    console.error('[BulkFitOutreach] error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/recruiter/reverse-match/test-self
+// Runs real Reverse Match on recent DB candidates against ALL open US reqs and emails a [TEST] digest strictly to omkesh@coolsofttech.com.
+app.post('/api/recruiter/reverse-match/test-self', express.json(), async (req, res) => {
+  try {
+    await loadJobsFromDisk();
+    const activeJobs = (jobsStore || []).filter(isJobActiveAndOpen);
+    const state = loadSweepAutomation();
+    const minScore = Math.max(50, Math.min(95, parseInt(req.body?.minScore ?? state.settings.reverseMatchThreshold ?? 80, 10) || 80));
+    const sample = (candidatesStore || []).filter((c) => c && (c.resumeText || '').length > 120).slice(0, 25);
+
+    const hits = [];
+    for (const cand of sample) {
+      const rm = findTopMatchingReqsForCandidate(cand, activeJobs, computeDeterministicFit, {
+        minScore,
+        maxResults: 1,
+        isJobActiveFn: isJobActiveAndOpen
+      });
+      if (rm.strongMatches[0]) {
+        hits.push({
+          candidate: cand,
+          match: rm.strongMatches[0],
+          folderLabel: cand.isSpamRecovery ? 'Spam' : 'Inbox'
+        });
+      }
+      if (hits.length >= 5) break;
+    }
+
+    if (hits.length === 0) {
+      return res.json({ success: true, hitCount: 0, emailSent: false, message: `No ${minScore}%+ strong matches found in the latest 25 candidates. Try lowering threshold to 70.` });
+    }
+
+    const emailRes = await sendReverseMatchDigestEmail(hits, {
+      isTest: true,
+      alertRecipient: 'omkesh@coolsofttech.com'
+    });
+
+    notificationsStore.unshift({
+      id: `notif-revmatch-test-${Date.now()}`,
+      type: 'strong_reverse_match',
+      candidateId: hits[0].candidate.id,
+      candidateName: hits[0].candidate.name,
+      targetReqId: hits[0].match.reqId,
+      matchedJobTitle: hits[0].match.title,
+      matchScore: hits[0].match.score,
+      isMatched: true,
+      message: `[TEST] Reverse Match Digest: ${hits.length} match(es) at ${minScore}%+ sent to omkesh@coolsofttech.com`,
+      createdAt: new Date().toISOString(),
+      read: false,
+      assignedRecruiters: ['omkesh@coolsofttech.com']
+    });
+    saveNotifications();
+
+    return res.json({
+      success: true,
+      hitCount: hits.length,
+      emailSent: Boolean(emailRes.sent),
+      emailInfo: emailRes,
+      hits: hits.map((h) => ({
+        candidateName: h.candidate.name,
+        score: h.match.score,
+        reqId: h.match.reqId,
+        reqTitle: h.match.title,
+        folder: h.folderLabel
+      }))
+    });
+  } catch (err) {
+    console.error('[ReverseMatchTest] error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
 app.post('/api/recruiter/monster/send-outreach', express.json(), async (req, res) => {
   try {
     const { toEmail, candidateName, subject, emailBody, emailHtml, fromEmail: reqFromEmail } = req.body || {};
