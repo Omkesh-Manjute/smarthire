@@ -17621,14 +17621,90 @@ app.post('/api/recruiter/ai-match-batch', express.json({ limit: '10mb' }), async
   }
 });
 
+// Helper: build unranked or ranked preview list from swept items
+function buildSweepPreviewResponse(entry, targetJob, cleanReq) {
+  const cleanItems = Array.from(entry.items.values());
+  let matches = [];
+  if (targetJob && cleanItems.length > 0) {
+    matches = rankBatchCandidates({
+      candidates: cleanItems,
+      job: targetJob,
+      evaluateCandidateFn: computeDeterministicFit,
+      existingStore: candidatesStore || []
+    });
+  } else {
+    const dupFlags = detectCrossVendorDuplicates(cleanItems, candidatesStore || []);
+    matches = cleanItems.map((it, idx) => ({
+      itemId: it.itemId,
+      candidateId: null,
+      name: it.name,
+      email: it.email,
+      phone: it.phone,
+      vendorName: it.vendorName,
+      vendorEmail: it.vendorEmail,
+      role: it.role,
+      location: it.location,
+      visaStatus: it.visaStatus,
+      experience: it.experience,
+      experienceYears: 0,
+      date: it.date,
+      folder: it.folder,
+      isSpamRecovery: Boolean(it.isSpamRecovery),
+      subject: it.subject,
+      attachmentName: it.attachmentName,
+      resumeHash: it.resumeHash,
+      resumeTextLength: (it.resumeText || '').length,
+      needsManualReview: Boolean(it.needsManualReview),
+      skills: it.skills || [],
+      suggestedReqId: it.suggestedReqId,
+      suggestedReqTitle: it.suggestedReqTitle,
+      score: null,
+      fitCategory: 'Unranked',
+      verdict: 'Select Requisition to Rank',
+      color: '#64748B',
+      recommendation: 'Review Skills',
+      recommendationExplanation: 'Select a target requisition to compute instant match scores and hard eligibility gates.',
+      eligibilityStatus: 'Pending Requisition',
+      eligibilityNotes: '',
+      isHardFailure: false,
+      matchingSkills: [],
+      partialSkills: [],
+      missingSkills: [],
+      skillsMatchTable: [],
+      strengths: [],
+      gaps: [],
+      interviewQuestions: [],
+      aiEnriched: false,
+      duplicateInfo: dupFlags[idx]
+    }));
+  }
+
+  const summary = targetJob
+    ? summarizeBatchResults(matches)
+    : {
+        total: matches.length,
+        strong: 0, good: 0, partial: 0, weak: 0,
+        eligible: matches.length,
+        duplicates: matches.filter((m) => m.duplicateInfo?.isDuplicateInBatch || m.duplicateInfo?.alreadyInDb).length,
+        avgScore: 0
+      };
+
+  return { matches, summary };
+}
+
+let emailSweepStartedAt = 0;
+
 // POST /api/recruiter/email-sweep
-// Preview-first Yahoo IMAP keyword sweep. Parses attachments in memory (zero disk bloat) and optionally ranks against targetReqId.
+// Async Preview-First Yahoo IMAP Sweep: immediately returns 202 Accepted with sweepId
+// so Nginx 60s proxy timeout NEVER fires, while live progress and ranked rows stream via /status/:sweepId.
 app.post('/api/recruiter/email-sweep', express.json(), async (req, res) => {
-  if (isEmailSweepInProgress) {
+  const now = Date.now();
+  // Auto-expire stuck lock after 8 minutes
+  if (isEmailSweepInProgress && now - emailSweepStartedAt < 8 * 60 * 1000) {
     return res.status(409).json({
       success: false,
       inProgress: true,
-      error: 'A Yahoo email sweep is already running. Please wait a few seconds for it to finish.'
+      error: 'A Yahoo email sweep is already running. Wait for it to finish or cancel it first.'
     });
   }
 
@@ -17656,129 +17732,173 @@ app.post('/api/recruiter/email-sweep', express.json(), async (req, res) => {
     });
   }
 
+  await loadJobsFromDisk();
+  const activeJobs = (jobsStore || []).filter(isJobActiveAndOpen);
+  const cleanReq = String(targetReqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
+  const targetJob = cleanReq
+    ? activeJobs.find((j) => String(j.id || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim() === cleanReq)
+    : null;
+
+  const sweepId = `sw-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
+  pruneEmailSweepCache();
+
+  const entry = {
+    createdAt: Date.now(),
+    recruiterEmail: imapUser,
+    targetReqId: cleanReq || null,
+    jobTitle: targetJob ? (targetJob.title || targetJob.positionTitle) : null,
+    jobClient: targetJob ? (targetJob.client || targetJob.customer || 'Direct Client') : null,
+    status: 'running',
+    stage: 'connecting',
+    progressMessage: 'Connecting to Yahoo IMAP...',
+    cancelled: false,
+    error: null,
+    stats: {
+      foldersScanned: [],
+      currentFolder: '',
+      totalMailboxMessages: 0,
+      searchMatches: 0,
+      scannedHeaders: 0,
+      matchedHeaders: 0,
+      bodyFetchesDone: 0,
+      bodyFetchBudget: Math.max(10, Math.min(250, parseInt(maxEmails, 10) || 100)) * (Array.isArray(folders) && folders.length > 0 ? folders.length : 2),
+      parsedResumes: 0,
+      skippedNoise: 0,
+      skippedNoAttachment: 0,
+      failedFetches: 0,
+      keyword: String(keyword || '').trim()
+    },
+    items: new Map(),
+    attachmentBuffers: new Map(),
+    rankedMatches: [],
+    summary: { total: 0, strong: 0, good: 0, partial: 0, weak: 0, eligible: 0, duplicates: 0, avgScore: 0 }
+  };
+
+  emailSweepCache.set(sweepId, entry);
   isEmailSweepInProgress = true;
-  try {
-    const { sweepResumesFromIMAP } = await import('./jobs-ingestion/email-imap-scraper.js');
-    const sweepRes = await sweepResumesFromIMAP({
-      host: imapHost,
-      port: imapPort,
-      user: imapUser,
-      password: imapPass,
-      folders: Array.isArray(folders) && folders.length > 0 ? folders : ['INBOX', 'SPAM'],
-      keyword,
-      sinceDays,
-      maxEmails
-    });
+  emailSweepStartedAt = Date.now();
 
-    await loadJobsFromDisk();
-    const activeJobs = (jobsStore || []).filter(isJobActiveAndOpen);
-    const cleanReq = String(targetReqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim();
-    const targetJob = cleanReq
-      ? activeJobs.find((j) => String(j.id || j.reqId || '').replace(/^J-/, '').replace(/^REQ-/, '').trim() === cleanReq)
-      : null;
-
-    // Strip large binary buffers before sending JSON; keep them in bounded server TTL cache
-    const sweepId = `sw-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
-    const itemById = new Map();
-    const cleanItems = (sweepRes.items || []).map((item) => {
-      const reqHint = suggestReqFromSubject(item.subject || '', item.skills || [], activeJobs);
-      const enrichedItem = {
-        ...item,
-        suggestedReqId: reqHint?.reqId || null,
-        suggestedReqTitle: reqHint?.title || null,
-        suggestedReqConfidence: reqHint?.confidence || null
-      };
-      itemById.set(item.itemId, enrichedItem);
-      return enrichedItem;
-    });
-
-    pruneEmailSweepCache();
-    emailSweepCache.set(sweepId, {
-      createdAt: Date.now(),
-      recruiterEmail: imapUser,
-      targetReqId: cleanReq || null,
-      items: itemById,
-      attachmentBuffers: sweepRes.attachmentBuffers || new Map()
-    });
-
-    let matches = [];
-    if (targetJob && cleanItems.length > 0) {
-      matches = rankBatchCandidates({
-        candidates: cleanItems,
-        job: targetJob,
-        evaluateCandidateFn: computeDeterministicFit,
-        existingStore: candidatesStore || []
+  // Launch sweep asynchronously so HTTP responds instantly (< 50ms)
+  (async () => {
+    try {
+      const { sweepResumesFromIMAP } = await import('./jobs-ingestion/email-imap-scraper.js');
+      const sweepRes = await sweepResumesFromIMAP({
+        host: imapHost,
+        port: imapPort,
+        user: imapUser,
+        password: imapPass,
+        folders: Array.isArray(folders) && folders.length > 0 ? folders : ['INBOX', 'SPAM'],
+        keyword,
+        sinceDays,
+        maxEmails,
+        shouldCancel: () => Boolean(entry.cancelled),
+        onProgress: ({ stage, stats, message }) => {
+          entry.stage = stage;
+          if (stats) entry.stats = stats;
+          if (message) entry.progressMessage = message;
+        },
+        onItemParsed: (newCands, latestStats, newBuffers = []) => {
+          for (const item of newCands) {
+            const reqHint = suggestReqFromSubject(item.subject || '', item.skills || [], activeJobs);
+            const enrichedItem = {
+              ...item,
+              suggestedReqId: reqHint?.reqId || null,
+              suggestedReqTitle: reqHint?.title || null,
+              suggestedReqConfidence: reqHint?.confidence || null
+            };
+            entry.items.set(item.itemId, enrichedItem);
+          }
+          for (const b of (newBuffers || [])) {
+            if (b && b.itemId) entry.attachmentBuffers.set(b.itemId, b);
+          }
+          if (latestStats) entry.stats = latestStats;
+          const preview = buildSweepPreviewResponse(entry, targetJob, cleanReq);
+          entry.rankedMatches = preview.matches;
+          entry.summary = preview.summary;
+        }
       });
-    } else {
-      const dupFlags = detectCrossVendorDuplicates(cleanItems, candidatesStore || []);
-      matches = cleanItems.map((it, idx) => ({
-        itemId: it.itemId,
-        candidateId: null,
-        name: it.name,
-        email: it.email,
-        phone: it.phone,
-        vendorName: it.vendorName,
-        vendorEmail: it.vendorEmail,
-        role: it.role,
-        location: it.location,
-        visaStatus: it.visaStatus,
-        experience: it.experience,
-        experienceYears: 0,
-        date: it.date,
-        folder: it.folder,
-        isSpamRecovery: Boolean(it.isSpamRecovery),
-        subject: it.subject,
-        attachmentName: it.attachmentName,
-        resumeHash: it.resumeHash,
-        resumeTextLength: (it.resumeText || '').length,
-        needsManualReview: Boolean(it.needsManualReview),
-        skills: it.skills || [],
-        suggestedReqId: it.suggestedReqId,
-        suggestedReqTitle: it.suggestedReqTitle,
-        score: null,
-        fitCategory: 'Unranked',
-        verdict: 'Select Requisition to Rank',
-        color: '#64748B',
-        recommendation: 'Review Skills',
-        recommendationExplanation: 'Select a target requisition to compute instant match scores and hard eligibility gates.',
-        eligibilityStatus: 'Pending Requisition',
-        eligibilityNotes: '',
-        isHardFailure: false,
-        matchingSkills: [],
-        partialSkills: [],
-        missingSkills: [],
-        skillsMatchTable: [],
-        strengths: [],
-        gaps: [],
-        interviewQuestions: [],
-        aiEnriched: false,
-        duplicateInfo: dupFlags[idx]
-      }));
-    }
 
-    // Omit raw resumeText from HTTP payload to keep response lightweight & snappy
-    return res.json({
-      success: true,
-      sweepId,
-      stats: sweepRes.stats,
-      jobId: targetJob ? cleanReq : null,
-      jobTitle: targetJob ? (targetJob.title || targetJob.positionTitle) : null,
-      jobClient: targetJob ? (targetJob.client || targetJob.customer || 'Direct Client') : null,
-      summary: targetJob ? summarizeBatchResults(matches) : {
-        total: matches.length,
-        strong: 0, good: 0, partial: 0, weak: 0,
-        eligible: matches.length,
-        duplicates: matches.filter((m) => m.duplicateInfo?.isDuplicateInBatch || m.duplicateInfo?.alreadyInDb).length,
-        avgScore: 0
-      },
-      matches
-    });
-  } catch (err) {
-    console.error('[EmailSweepAPI] error:', err);
-    return res.status(500).json({ success: false, error: `Yahoo sweep failed: ${err.message}` });
-  } finally {
-    isEmailSweepInProgress = false;
+      entry.stats = sweepRes.stats || entry.stats;
+      entry.attachmentBuffers = sweepRes.attachmentBuffers || entry.attachmentBuffers;
+      // Ensure every parsed item is present & ranked cleanly at completion
+      for (const item of (sweepRes.items || [])) {
+        if (!entry.items.has(item.itemId)) {
+          const reqHint = suggestReqFromSubject(item.subject || '', item.skills || [], activeJobs);
+          entry.items.set(item.itemId, {
+            ...item,
+            suggestedReqId: reqHint?.reqId || null,
+            suggestedReqTitle: reqHint?.title || null,
+            suggestedReqConfidence: reqHint?.confidence || null
+          });
+        }
+      }
+      const finalPreview = buildSweepPreviewResponse(entry, targetJob, cleanReq);
+      entry.rankedMatches = finalPreview.matches;
+      entry.summary = finalPreview.summary;
+      entry.status = entry.cancelled ? 'cancelled' : 'completed';
+      entry.stage = entry.cancelled ? 'cancelled' : 'complete';
+      entry.progressMessage = entry.cancelled
+        ? `Sweep stopped by user (${entry.stats.parsedResumes || 0} resumes ready).`
+        : `Completed: scanned ${entry.stats.scannedHeaders || 0} headers, parsed ${entry.stats.parsedResumes || 0} resumes.`;
+    } catch (err) {
+      console.error('[EmailSweepAPI] background error:', err);
+      entry.status = 'error';
+      entry.stage = 'error';
+      entry.error = `Yahoo sweep failed: ${err.message}`;
+      entry.progressMessage = entry.error;
+    } finally {
+      isEmailSweepInProgress = false;
+    }
+  })();
+
+  return res.status(202).json({
+    success: true,
+    sweepId,
+    status: 'running',
+    stage: entry.stage,
+    progressMessage: entry.progressMessage,
+    jobId: targetJob ? cleanReq : null,
+    jobTitle: entry.jobTitle,
+    jobClient: entry.jobClient,
+    stats: entry.stats,
+    summary: entry.summary,
+    matches: []
+  });
+});
+
+// GET /api/recruiter/email-sweep/status/:sweepId
+// Returns live streaming progress and ranked candidates parsed so far.
+app.get('/api/recruiter/email-sweep/status/:sweepId', (req, res) => {
+  pruneEmailSweepCache();
+  const entry = emailSweepCache.get(req.params.sweepId);
+  if (!entry) {
+    return res.status(404).json({ success: false, error: 'Sweep session not found or expired.' });
   }
+  return res.json({
+    success: true,
+    sweepId: req.params.sweepId,
+    status: entry.status,
+    stage: entry.stage,
+    progressMessage: entry.progressMessage,
+    error: entry.error,
+    jobId: entry.targetReqId,
+    jobTitle: entry.jobTitle,
+    jobClient: entry.jobClient,
+    stats: entry.stats,
+    summary: entry.summary,
+    matches: entry.rankedMatches || []
+  });
+});
+
+// POST /api/recruiter/email-sweep/cancel/:sweepId
+app.post('/api/recruiter/email-sweep/cancel/:sweepId', (req, res) => {
+  const entry = emailSweepCache.get(req.params.sweepId);
+  if (!entry) {
+    return res.status(404).json({ success: false, error: 'Sweep session not found.' });
+  }
+  entry.cancelled = true;
+  entry.progressMessage = 'Stopping sweep cleanly...';
+  return res.json({ success: true, status: 'cancelling', sweepId: req.params.sweepId });
 });
 
 // POST /api/recruiter/email-sweep/import

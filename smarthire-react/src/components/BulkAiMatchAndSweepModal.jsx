@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react'
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 
 // Crisp inline SVG icon set (zero decorative emojis / zero raw unicode symbols)
 const SvgClose = () => (
@@ -163,6 +163,37 @@ function getScoreTone(score, isHardFailure) {
   return { text: '#B91C1C', bg: '#FEF2F2', bar: '#DC2626', border: '#FECACA' }
 }
 
+async function readJsonSafe(res) {
+  const ct = String(res.headers.get('content-type') || '').toLowerCase()
+  const raw = await res.text()
+  if (ct.includes('application/json')) {
+    try {
+      return JSON.parse(raw)
+    } catch (_) {
+      throw new Error(`Invalid server response (HTTP ${res.status}). Please retry.`)
+    }
+  }
+  if (/^\s*<!doctype|^\s*<html/i.test(raw)) {
+    if (res.status === 504) throw new Error('Server gateway timed out (HTTP 504). Please retry or lower scan limit.')
+    if (res.status === 502 || res.status === 503) throw new Error(`Server temporarily busy (HTTP ${res.status}). Please retry in a moment.`)
+    throw new Error(`Unexpected HTML response from server (HTTP ${res.status}). Please retry.`)
+  }
+  try {
+    return JSON.parse(raw)
+  } catch (_) {
+    throw new Error(raw.slice(0, 140) || `Request failed (HTTP ${res.status}).`)
+  }
+}
+
+function mapServerStageToIdx(stage) {
+  if (stage === 'connecting') return 0
+  if (stage === 'filtering') return 1
+  if (stage === 'parsing') return 2
+  if (stage === 'ranking') return 3
+  if (stage === 'complete' || stage === 'cancelled') return 4
+  return -1
+}
+
 const SWEEP_STAGES = [
   'Connecting IMAP',
   'Filtering Headers',
@@ -215,6 +246,19 @@ export default function BulkAiMatchAndSweepModal({
   const [checkedIds, setCheckedIds] = useState(() => new Set())
   const [inspectedRow, setInspectedRow] = useState(null)
   const [singleEnrichingId, setSingleEnrichingId] = useState(null)
+  const [progressText, setProgressText] = useState('')
+  const pollTimerRef = useRef(null)
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current)
+      pollTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => stopPolling()
+  }, [stopPolling])
 
   const normalizedJobs = useMemo(() => {
     const seen = new Set()
@@ -351,7 +395,7 @@ export default function BulkAiMatchAndSweepModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       })
-      const data = await res.json()
+      const data = await readJsonSafe(res)
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || 'Batch matching failed')
       }
@@ -375,7 +419,7 @@ export default function BulkAiMatchAndSweepModal({
     }
   }, [targetReqId, mode, batchSourceCandidates, sweepId])
 
-  // Run live preview-first Yahoo IMAP keyword sweep
+  // Run live async preview-first Yahoo IMAP keyword sweep with real-time polling (never hits 60s Nginx timeout)
   const handleRunYahooSweep = useCallback(async () => {
     const folders = []
     if (scanInbox) folders.push('INBOX')
@@ -385,16 +429,13 @@ export default function BulkAiMatchAndSweepModal({
       return
     }
 
+    stopPolling()
     setErrorMessage('')
     setStatusMessage('')
+    setProgressText('Connecting to Yahoo IMAP...')
+    setSweepMatches([])
     setIsRunning(true)
     setActiveStageIdx(0)
-
-    const timers = [
-      setTimeout(() => setActiveStageIdx(1), 900),
-      setTimeout(() => setActiveStageIdx(2), 2600),
-      setTimeout(() => setActiveStageIdx(3), 5000)
-    ]
 
     try {
       const res = await fetch('/api/recruiter/email-sweep', {
@@ -409,30 +450,91 @@ export default function BulkAiMatchAndSweepModal({
           targetReqId: cleanJobId(targetReqId)
         })
       })
-      const data = await res.json()
+      const data = await readJsonSafe(res)
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || 'Yahoo email sweep failed')
       }
 
-      setSweepId(data.sweepId || '')
+      const activeId = data.sweepId || ''
+      setSweepId(activeId)
       setSweepStats(data.stats || null)
-      setSweepMatches(data.matches || [])
       if (data.jobId) {
         setLastJobMeta({ id: data.jobId, title: data.jobTitle, client: data.jobClient })
       }
-      setActiveStageIdx(4)
       setCheckedIds(new Set())
-      setStatusMessage(
-        `Scanned ${data.stats?.scannedHeaders || 0} email header(s), parsed ${data.stats?.parsedResumes || 0} resume attachment(s). Zero disk written until you import winners.`
-      )
+
+      // Backwards compatibility if server returned completed payload synchronously
+      if (data.status && data.status !== 'running') {
+        setSweepMatches(data.matches || [])
+        setActiveStageIdx(4)
+        setIsRunning(false)
+        setProgressText('')
+        setStatusMessage(
+          `Scanned ${data.stats?.scannedHeaders || 0} email header(s), parsed ${data.stats?.parsedResumes || 0} resume attachment(s).`
+        )
+        return
+      }
+
+      const pollOnce = async () => {
+        try {
+          const pollRes = await fetch(`/api/recruiter/email-sweep/status/${encodeURIComponent(activeId)}`, {
+            cache: 'no-store'
+          })
+          const pollData = await readJsonSafe(pollRes)
+          if (!pollRes.ok || !pollData?.success) {
+            throw new Error(pollData?.error || 'Lost connection to sweep status.')
+          }
+          setSweepStats(pollData.stats || null)
+          setSweepMatches(pollData.matches || [])
+          setActiveStageIdx(mapServerStageToIdx(pollData.stage))
+          setProgressText(pollData.progressMessage || 'Scanning Yahoo IMAP...')
+          if (pollData.jobId) {
+            setLastJobMeta({ id: pollData.jobId, title: pollData.jobTitle, client: pollData.jobClient })
+          }
+
+          if (pollData.status === 'completed' || pollData.status === 'cancelled') {
+            stopPolling()
+            setIsRunning(false)
+            setProgressText('')
+            setStatusMessage(
+              pollData.status === 'cancelled'
+                ? `Sweep stopped — ${pollData.stats?.parsedResumes || 0} resume(s) parsed so far and ready to review/import.`
+                : `Scanned ${pollData.stats?.scannedHeaders || 0} header(s), parsed ${pollData.stats?.parsedResumes || 0} resume(s). Zero disk written until you import winners.`
+            )
+          } else if (pollData.status === 'error') {
+            stopPolling()
+            setIsRunning(false)
+            setActiveStageIdx(-1)
+            setProgressText('')
+            setErrorMessage(pollData.error || 'Yahoo email sweep failed.')
+          }
+        } catch (pollErr) {
+          stopPolling()
+          setIsRunning(false)
+          setActiveStageIdx(-1)
+          setProgressText('')
+          setErrorMessage(pollErr.message || 'Sweep status check failed.')
+        }
+      }
+
+      pollTimerRef.current = setInterval(pollOnce, 1500)
+      pollOnce()
     } catch (err) {
+      stopPolling()
       setActiveStageIdx(-1)
-      setErrorMessage(err.message || 'Unable to sweep Yahoo inbox.')
-    } finally {
-      timers.forEach(clearTimeout)
+      setProgressText('')
       setIsRunning(false)
+      setErrorMessage(err.message || 'Unable to sweep Yahoo inbox.')
     }
-  }, [scanInbox, scanSpam, recruiterEmail, keyword, sinceDays, scanLimit, targetReqId])
+  }, [scanInbox, scanSpam, recruiterEmail, keyword, sinceDays, scanLimit, targetReqId, stopPolling])
+
+  const handleCancelSweep = useCallback(async () => {
+    if (!sweepId) return
+    setProgressText('Stopping sweep cleanly...')
+    try {
+      await fetch(`/api/recruiter/email-sweep/cancel/${encodeURIComponent(sweepId)}`, { method: 'POST' })
+    } catch (_) {}
+  }, [sweepId])
 
   // Stage 2: Selective Groq Deep AI enrichment for Top 5 / selected / single row
   const handleRunDeepAi = useCallback(async (targetIds = [], topN = 5) => {
@@ -464,7 +566,7 @@ export default function BulkAiMatchAndSweepModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       })
-      const data = await res.json()
+      const data = await readJsonSafe(res)
       if (!res.ok || !data?.success) throw new Error(data?.error || 'Deep AI enrichment failed')
 
       const byId = new Map((data.matches || []).map((m) => [m.itemId, m]))
@@ -520,7 +622,7 @@ export default function BulkAiMatchAndSweepModal({
           scoreMap
         })
       })
-      const data = await res.json()
+      const data = await readJsonSafe(res)
       if (!res.ok || !data?.success) throw new Error(data?.error || 'Import failed')
 
       const importedSet = new Set(ids)
@@ -976,6 +1078,25 @@ export default function BulkAiMatchAndSweepModal({
               </button>
             )}
 
+            {mode === 'sweep' && isRunning && sweepId && (
+              <button
+                type="button"
+                onClick={handleCancelSweep}
+                style={{
+                  padding: '8px 13px',
+                  borderRadius: 7,
+                  border: '1px solid #DC2626',
+                  backgroundColor: isLight ? '#FEF2F2' : 'rgba(220,38,38,0.2)',
+                  color: '#B91C1C',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                Stop Scan
+              </button>
+            )}
+
             <button
               type="button"
               disabled={isRunning || (mode === 'batch' && !targetReqId)}
@@ -1042,7 +1163,8 @@ export default function BulkAiMatchAndSweepModal({
               </div>
               {sweepStats && mode === 'sweep' && (
                 <div style={{ fontSize: 11, color: palette.textSubtle, fontVariantNumeric: 'tabular-nums' }}>
-                  Mailbox: {sweepStats.totalMailboxMessages?.toLocaleString()} · Headers: {sweepStats.scannedHeaders} · Noise skipped: {sweepStats.skippedNoise} · Failed: {sweepStats.failedFetches}
+                  {progressText ? `${progressText} · ` : ''}
+                  Mailbox: {sweepStats.totalMailboxMessages?.toLocaleString()} · Headers: {sweepStats.scannedHeaders} · Parsed: {sweepStats.parsedResumes || 0} · Failed: {sweepStats.failedFetches}
                 </div>
               )}
             </div>

@@ -518,10 +518,14 @@ function extractLocationSnippet(text = '') {
 
 function deriveNameFromFilename(fn = '') {
   let base = String(fn || '').replace(/\.(pdf|docx?|doc)$/i, '');
-  base = base.replace(/(?:resume|cv|profile|dossier|final|updated|new|hotlist|latest)/gi, '');
-  base = base.replace(/[_-]+/g, ' ').replace(/\(\d+\)/g, '').trim();
+  base = base.replace(/\b(?:resume|cv|curriculum|vitae|profile|dossier|final|updated|latest|new|hotlist|ats|atualizada|curriculo|currículo|copy)\b/gi, ' ');
+  base = base.replace(/[_-]+/g, ' ').replace(/\(\d+\)/g, ' ').trim();
   base = base.replace(/([a-z])([A-Z])/g, '$1 $2').trim();
-  const words = base.split(/\s+/).filter((w) => w.length >= 2 && !/^(developer|engineer|lead|architect|java|python|salesforce|qa|sdet|c2c|h1b|data|senior|sr|consultant|v\d+)$/i.test(w));
+  const stopWords = /^(of|for|by|with|the|and|to|in|at|developer|dev|engineer|eng|lead|architect|manager|analyst|specialist|admin|administrator|consultant|designer|tester|network|frontend|backend|fullstack|full|stack|cloud|devops|data|java|python|salesforce|sfdc|qa|sdet|dotnet|net|react|node|angular|sap|sql|ai|ml|c2c|w2|h1b|gc|usc|opt|cpt|ead|senior|sr|junior|jr|principal|staff|pt|en|us|br|usa|yrs|years|v\d+|u)$/i;
+  const words = base
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^a-zA-Z]+|[^a-zA-Z]+$/g, ''))
+    .filter((w) => w.length >= 2 && !stopWords.test(w) && !/^\d+$/.test(w));
   if (words.length >= 1) {
     return words.slice(0, 3).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ');
   }
@@ -978,7 +982,10 @@ export async function sweepResumesFromIMAP({
   folders = ['INBOX', 'SPAM'],
   keyword = '',
   sinceDays = 7,
-  maxEmails = 100
+  maxEmails = 100,
+  onProgress = null,
+  onItemParsed = null,
+  shouldCancel = null
 }) {
   if (!password) throw new Error('IMAP password or App Password is required.');
 
@@ -990,27 +997,47 @@ export async function sweepResumesFromIMAP({
     ? kwClean.split(/[\s,;|]+/).map((t) => t.replace(/["\\]/g, '').trim()).find((t) => t.length >= 2) || ''
     : '';
 
-  const client = await createImapClient({ host, port, user, password });
+  const emitProgress = (stage, extra = {}) => {
+    if (typeof onProgress === 'function') {
+      try { onProgress({ stage, stats: { ...stats }, ...extra }); } catch (_) {}
+    }
+  };
+  const isCancelled = () => typeof shouldCancel === 'function' && Boolean(shouldCancel());
+
   const items = [];
   const attachmentBuffers = new Map();
   const stats = {
     foldersScanned: [],
+    currentFolder: '',
     totalMailboxMessages: 0,
     searchMatches: 0,
     scannedHeaders: 0,
     matchedHeaders: 0,
+    bodyFetchesDone: 0,
+    bodyFetchBudget: safeLimit * (Array.isArray(folders) ? Math.max(1, folders.length) : 1),
     parsedResumes: 0,
     skippedNoise: 0,
     skippedNoAttachment: 0,
     failedFetches: 0,
     sinceDate: sinceDateStr,
     keyword: kwClean,
-    usedFallbackScan: false
+    usedFallbackScan: false,
+    cancelled: false
   };
+
+  emitProgress('connecting');
+  const client = await createImapClient({ host, port, user, password });
 
   try {
     for (const rawFolder of folders) {
+      if (isCancelled()) {
+        stats.cancelled = true;
+        break;
+      }
       const folder = normalizeImapFolder(rawFolder);
+      stats.currentFolder = folder;
+      emitProgress('filtering', { message: `Scanning ${folder} folder headers...` });
+
       const selectRes = await client.sendCommand(`SELECT "${folder}"`, 15000);
       if (!selectRes || new RegExp(`(?:^|\\r?\\n)${client.getLastTag()}\\s+(NO|BAD)\\b`, 'm').test(selectRes)) continue;
 
@@ -1047,31 +1074,47 @@ export async function sweepResumesFromIMAP({
         const sliced = targetUids.slice(-safeLimit * 2);
         stats.searchMatches += sliced.length;
         for (let i = 0; i < sliced.length; i += 40) {
+          if (isCancelled()) {
+            stats.cancelled = true;
+            break;
+          }
           const uidSet = sliced.slice(i, i + 40).join(',');
           const hdrRes = await client.sendCommand(
             `UID FETCH ${uidSet} (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE)])`,
             20000
           ).catch(() => '');
           if (hdrRes) headerChunks.push(...hdrRes.split(/\*\s+\d+\s+FETCH/i).filter(Boolean));
+          emitProgress('filtering');
         }
       } else {
         stats.usedFallbackScan = true;
         const windowSize = Math.min(totalMessages, Math.max(safeLimit * 2, 120));
         const startSeq = Math.max(1, totalMessages - windowSize + 1);
         for (let seq = startSeq; seq <= totalMessages; seq += 40) {
+          if (isCancelled()) {
+            stats.cancelled = true;
+            break;
+          }
           const endSeq = Math.min(totalMessages, seq + 39);
           const hdrRes = await client.sendCommand(
             `FETCH ${seq}:${endSeq} (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE CONTENT-TYPE)])`,
             20000
           ).catch(() => '');
           if (hdrRes) headerChunks.push(...hdrRes.split(/\*\s+\d+\s+FETCH/i).filter(Boolean));
+          emitProgress('filtering');
         }
       }
+
+      if (stats.cancelled) break;
 
       headerChunks.reverse();
       let folderBodyFetches = 0;
 
       for (const chunk of headerChunks) {
+        if (isCancelled()) {
+          stats.cancelled = true;
+          break;
+        }
         if (folderBodyFetches >= safeLimit) break;
         const meta = parseHeaderMetadata(chunk);
         if (!meta.uid || !meta.senderEmail || meta.senderEmail === user.toLowerCase()) continue;
@@ -1090,6 +1133,8 @@ export async function sweepResumesFromIMAP({
         }
         stats.matchedHeaders++;
         folderBodyFetches++;
+        stats.bodyFetchesDone++;
+        emitProgress('parsing', { message: `Parsing ${folder} (${folderBodyFetches}/${safeLimit})...` });
 
         let fullPayload = '';
         try {
@@ -1120,13 +1165,20 @@ export async function sweepResumesFromIMAP({
         for (const bufEntry of rawBufferEntries) {
           attachmentBuffers.set(bufEntry.itemId, bufEntry);
         }
+        if (typeof onItemParsed === 'function') {
+          try { onItemParsed(candidates, { ...stats }, rawBufferEntries); } catch (_) {}
+        }
+        emitProgress('ranking');
       }
     }
 
-    await client.sendCommand('LOGOUT', 8000).catch(() => {});
+    if (!stats.cancelled) {
+      await client.sendCommand('LOGOUT', 8000).catch(() => {});
+    }
   } finally {
     try { client.socket.end(); } catch (_) {}
   }
 
+  emitProgress(stats.cancelled ? 'cancelled' : 'complete');
   return { items, stats, attachmentBuffers };
 }
