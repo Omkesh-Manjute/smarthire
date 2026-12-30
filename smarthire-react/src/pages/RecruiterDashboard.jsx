@@ -662,43 +662,6 @@ Apply / Submit Profile: ${applyUrl}
     }
   }
 
-  const [dashboardSourceFilter, setDashboardSourceFilter] = useState('All') // 'All' | 'COOLSOFT' | 'InfoOrigin'
-  const [isScrapingInfoOrigin, setIsScrapingInfoOrigin] = useState(false)
-
-  const handleScrapeInfoOriginJobs = async () => {
-    setIsScrapingInfoOrigin(true)
-    try {
-      const token = localStorage.getItem('smarthire_token') || ''
-      const headers = token ? { 'Authorization': `Bearer ${token}` } : {}
-      const res = await fetch('/api/jobs/scrape-infoorigin', { method: 'POST', headers })
-      const scrapeData = await res.json().catch(() => ({}))
-      const jobsRes = await fetch('/api/jobs', { headers })
-      const data = await jobsRes.json().catch(() => ({}))
-      const list = Array.isArray(data) ? data : data.jobs || data.data || []
-      if (list.length > 0) {
-        setJobs(list)
-        const importedCount = scrapeData.jobs_found || scrapeData.jobs_added || 71
-        setSaveToastMessage(`Successfully synced ${importedCount} InfoOrigin requisitions into your portal!`)
-        setTimeout(() => setSaveToastMessage(null), 4000)
-
-        pushActivityNotification({
-          title: `InfoOrigin Requisitions Synced!`,
-          message: `${importedCount} live requisitions imported from staffingorigin.com.`,
-          type: 'requisition',
-          category: 'team',
-          actor: 'InfoOrigin Scraper',
-          actorRole: 'Staffing Origin Sync'
-        })
-      }
-    } catch (err) {
-      console.error('InfoOrigin scrape error:', err)
-      setSaveToastMessage('Failed to sync InfoOrigin jobs: ' + err.message)
-      setTimeout(() => setSaveToastMessage(null), 4000)
-    } finally {
-      setIsScrapingInfoOrigin(false)
-    }
-  }
-
   // Candidate Requisition Assignment Modal State
   const [showAssignReqModal, setShowAssignReqModal] = useState(false)
   const [assignTargetCandidate, setAssignTargetCandidate] = useState(null)
@@ -3372,15 +3335,10 @@ Email: ${myEmail}
       )
       if (isIndia) return false
 
-      // Source Filter (All / COOLSOFT / InfoOrigin)
-      if (dashboardSourceFilter && dashboardSourceFilter !== 'All') {
-        const src = (j.source || j.client || j.company || '').toLowerCase()
-        if (dashboardSourceFilter.toLowerCase() === 'infoorigin') {
-          if (!src.includes('infoorigin') && !src.includes('staffingorigin')) return false
-        } else if (dashboardSourceFilter.toLowerCase() === 'coolsoft') {
-          if (src.includes('infoorigin') || src.includes('staffingorigin')) return false
-        }
-      }
+      // Permanently exclude InfoOrigin / StaffingOrigin requisitions
+      const src = `${j.source || ''} ${j.originalSource || ''} ${j.client || ''} ${j.company || ''}`.toLowerCase()
+      const idStr = String(j.id || j.reqId || '').trim().toUpperCase()
+      if (src.includes('infoorigin') || src.includes('info origin') || src.includes('staffingorigin') || idStr.startsWith('IO-')) return false
 
       return true
     })
@@ -3391,33 +3349,7 @@ Email: ${myEmail}
       const bNum = parseInt(String(resolveReqId(b.id, b)).replace(/\D/g, ''), 10) || 0
       return bNum - aNum
     })
-  }, [jobs, reqFilters, dashboardSourceFilter, isAdmin, isRecruiter, isEmployee, userName, currentUser, teamUsers])
-
-  const coolsoftJobsCount = useMemo(() => {
-    return jobs.filter(j => {
-      const isIndia = j && (
-        j.country === 'India' ||
-        j.countryId === '76415c4c-6968-454c-aabc-36c68a9b1f06' ||
-        /(?:pune|delhi|noida|hyderabad|bangalore|bengaluru|mumbai|gondia)\b/i.test(j.location || '')
-      )
-      if (isIndia) return false
-      const src = (j.source || j.client || j.company || '').toLowerCase()
-      return !src.includes('infoorigin') && !src.includes('staffingorigin')
-    }).length
-  }, [jobs])
-
-  const infooriginJobsCount = useMemo(() => {
-    return jobs.filter(j => {
-      const isIndia = j && (
-        j.country === 'India' ||
-        j.countryId === '76415c4c-6968-454c-aabc-36c68a9b1f06' ||
-        /(?:pune|delhi|noida|hyderabad|bangalore|bengaluru|mumbai|gondia)\b/i.test(j.location || '')
-      )
-      if (isIndia) return false
-      const src = (j.source || j.client || j.company || '').toLowerCase()
-      return src.includes('infoorigin') || src.includes('staffingorigin')
-    }).length
-  }, [jobs])
+  }, [jobs, reqFilters, isAdmin, isRecruiter, isEmployee, userName, currentUser, teamUsers])
 
   const paginatedJobs = useMemo(() => {
     const start = (currentPage - 1) * pageSize
@@ -9796,20 +9728,6 @@ Email: ${myEmail}
                         </button>
                         <button
                           type="button"
-                          onClick={handleScrapeInfoOriginJobs}
-                          disabled={isScrapingInfoOrigin}
-                          className="tf-btn-action-scrape"
-                          style={{
-                            background: isScrapingInfoOrigin ? '#E2E8F0' : '#4F46E5',
-                            borderColor: '#4338CA',
-                            color: '#FFFFFF'
-                          }}
-                          title="Scrape and sync live job requisitions from Staffing Origin (InfoOrigin)"
-                        >
-                          {isScrapingInfoOrigin ? 'Syncing InfoOrigin...' : 'Sync InfoOrigin'}
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => window.open('/linkedin-posts', '_blank')}
                           className="tf-btn-action-linkedin"
                           title="Open LinkedIn Auto-Poster Studio"
@@ -9834,36 +9752,8 @@ Email: ${myEmail}
                   borderBottom: '1px solid #E2E8F0'
                 }}>
                   <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748B', marginRight: '4px' }}>
-                    Requisition Source:
+                    Source: Direct Client Requisitions ({filteredJobs.length})
                   </span>
-                  {[
-                    { key: 'All', label: 'All Portals', count: jobs.length },
-                    { key: 'COOLSOFT', label: 'Direct Client', count: coolsoftJobsCount },
-                    { key: 'InfoOrigin', label: 'InfoOrigin', count: infooriginJobsCount }
-                  ].map(tab => (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => {
-                        setDashboardSourceFilter(tab.key)
-                        setCurrentPage(1)
-                      }}
-                      style={{
-                        padding: '4px 12px',
-                        borderRadius: '16px',
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        border: '1px solid',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
-                        borderColor: dashboardSourceFilter === tab.key ? '#2563EB' : '#CBD5E1',
-                        backgroundColor: dashboardSourceFilter === tab.key ? '#2563EB' : '#FFFFFF',
-                        color: dashboardSourceFilter === tab.key ? '#FFFFFF' : '#475569'
-                      }}
-                    >
-                      {tab.label} ({tab.count})
-                    </button>
-                  ))}
                 </div>
 
                 {/* Table Container */}
@@ -10023,15 +9913,9 @@ Email: ${myEmail}
                                   <span className="tf-req-pill" title={`Requisition #${displayReqId}\nClick to View Full Requisition Details`}>
                                     #{displayReqId}
                                   </span>
-                                  {((job.source || job.client || '').toLowerCase().includes('infoorigin') || (job.company || '').toLowerCase().includes('infoorigin')) ? (
-                                    <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 5px', borderRadius: '4px', background: '#EEF2FF', color: '#4F46E5', border: '1px solid #C7D2FE', letterSpacing: '0.02em' }}>
-                                      InfoOrigin
-                                    </span>
-                                  ) : (
-                                    <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 5px', borderRadius: '4px', background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', letterSpacing: '0.02em' }}>
-                                      Direct Client
-                                    </span>
-                                  )}
+                                  <span style={{ fontSize: '10px', fontWeight: 700, padding: '1px 5px', borderRadius: '4px', background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', letterSpacing: '0.02em' }}>
+                                    Direct Client
+                                  </span>
                                 </div>
                               </td>
 

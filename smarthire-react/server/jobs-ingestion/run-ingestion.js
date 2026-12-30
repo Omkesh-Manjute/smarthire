@@ -21,7 +21,6 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { scrapeJobsInHand } from './jobsinhand-scraper.js';
-import { scrapeInfoOrigin } from './infoorigin-scraper.js';
 import { resolveReqId, extractPositionNumber, cleanJobTitleWithPositionNumber, formatJobDescription } from '../../src/utils/formatJobDescription.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -446,121 +445,17 @@ export async function runIngestion() {
   return finalStatus;
 }
 
-// ─── InfoOrigin Dedicated Ingestion Pipeline ──────────────────────────────────
+// ─── InfoOrigin Ingestion PERMANENTLY DISABLED ────────────────────────────────
 export async function runInfoOriginIngestion() {
-  const runStart = new Date().toISOString();
-  logger(`════════════════════════════════════════════`);
-  logger(`🚀 Staffing Origin / InfoOrigin Ingestion Started`);
-  logger(`════════════════════════════════════════════`);
-  logger(`Run start: ${runStart}`);
-
-  try {
-    await connectMongo();
-
-    // Step 1: Scrape InfoOrigin
-    logger(`\n[Step 1] Fetching live requirements from staffingorigin.com...`);
-    const scrapeResult = await scrapeInfoOrigin(logger);
-
-    // Step 2: Load existing DB and merge
-    logger(`\n[Step 2] Merging and tagging jobs with proper source branding...`);
-    const existingJobs = await loadJobsDb();
-    logger(`  Existing jobs in DB: ${existingJobs.length}`);
-
-    // Ensure all existing JobsInHand jobs are branded under COOLSOFT
-    existingJobs.forEach(j => {
-      if (!j.source || j.source === 'jobsinhand') {
-        j.source = 'COOLSOFT';
-        j.originalSource = 'jobsinhand';
-      }
-      if (!j.company) {
-        j.company = 'COOLSOFT LLC';
-      }
-    });
-
-    const uniqueMap = new Map();
-    // Add existing jobs
-    existingJobs.forEach(j => {
-      const key = `job_${j.source || 'COOLSOFT'}_${j.reqId || j.id}`;
-      uniqueMap.set(key, j);
-    });
-
-    let newCount = 0;
-    const activeInfoOriginKeys = new Set();
-    scrapeResult.jobs.forEach(job => {
-      const key = `job_${job.source}_${job.reqId || job.id}`;
-      activeInfoOriginKeys.add(key);
-      const existing = uniqueMap.get(key);
-      if (!existing) {
-        newCount++;
-        uniqueMap.set(key, { ...job, last_seen_at: new Date().toISOString() });
-      } else {
-        uniqueMap.set(key, {
-          ...job,
-          postDate: existing.postDate || job.postDate,
-          post_date: existing.post_date || job.post_date,
-          ingested_at: existing.ingested_at || job.ingested_at,
-          last_seen_at: new Date().toISOString()
-        });
-      }
-    });
-
-    // Reconcile InfoOrigin jobs no longer present in the live InfoOrigin feed
-    let closedRemovedCount = 0;
-    if (scrapeResult.jobs.length > 0) {
-      for (const [key, job] of uniqueMap.entries()) {
-        if (job && job.source === 'InfoOrigin' && !activeInfoOriginKeys.has(key)) {
-          const st = String(job.status || '').toLowerCase();
-          if (st !== 'closed' && st !== 'expired') {
-            job.status = 'Closed';
-            job.closed_reason = 'Removed from InfoOrigin active feed';
-            closedRemovedCount++;
-          }
-        }
-      }
-      if (closedRemovedCount > 0) {
-        logger(`  🔒 Closed ${closedRemovedCount} InfoOrigin requisition(s) removed from active feed.`);
-      }
-    }
-
-    const updatedJobs = Array.from(uniqueMap.values()).sort((a, b) => {
-      // Sort InfoOrigin first if newer, or numeric
-      const aNum = parseInt(String(a.reqId || a.id).replace(/\D/g, ''), 10) || 0;
-      const bNum = parseInt(String(b.reqId || b.id).replace(/\D/g, ''), 10) || 0;
-      return bNum - aNum;
-    });
-
-    await saveJobsDb(updatedJobs);
-    logger(`  ✅ Database updated with ${updatedJobs.length} total requisitions.`);
-
-    const coolsoftTotal = updatedJobs.filter(j => j.source === 'COOLSOFT' || j.source === 'jobsinhand').length;
-    const infooriginTotal = updatedJobs.filter(j => j.source === 'InfoOrigin').length;
-
-    logger(`\n📊 InfoOrigin Sync Summary:`);
-    logger(`  Total Ingested:    ${scrapeResult.jobs.length}`);
-    logger(`  New Added:         ${newCount}`);
-    logger(`  COOLSOFT Total:    ${coolsoftTotal}`);
-    logger(`  InfoOrigin Total:  ${infooriginTotal}`);
-    logger(`  Combined Total:    ${updatedJobs.length}`);
-
-    return {
-      status: 'success',
-      source: 'InfoOrigin',
-      jobs_found: scrapeResult.jobs.length,
-      jobs_added: newCount,
-      coolsoft_count: coolsoftTotal,
-      infoorigin_count: infooriginTotal,
-      total_jobs: updatedJobs.length
-    };
-  } catch (err) {
-    logger(`❌ FATAL ERROR in InfoOrigin ingestion: ${err.message}`);
-    return {
-      status: 'error',
-      source: 'InfoOrigin',
-      error: err.message
-    };
-  } finally {
-    await disconnectMongo();
-  }
+  logger('InfoOrigin ingestion is permanently disabled. Skipping scrape.');
+  return {
+    status: 'disabled',
+    source: 'InfoOrigin',
+    jobs_found: 0,
+    jobs_added: 0,
+    infoorigin_count: 0,
+    message: 'InfoOrigin sourcing has been permanently disabled.'
+  };
 }
 
 // ─── CLI Entry Point ──────────────────────────────────────────────────────────

@@ -1628,6 +1628,18 @@ function cleanJobTitleWithPositionNumber(title = '', job = {}) {
   return cleaned || str;
 }
 
+// ─── Permanent InfoOrigin Blocklist Helper ───────────────────────────────────
+function isInfoOriginJobRecord(j) {
+  if (!j) return false;
+  const src = `${j.source || ''} ${j.originalSource || ''} ${j.client || ''} ${j.customer || ''} ${j.company || ''} ${j.agency || ''} ${j.url || ''} ${j.applyUrl || ''} ${j.sourceUrl || ''}`.toLowerCase();
+  const idStr = String(j.id || j.reqId || j.jobId || '').trim();
+  const cleanId = idStr.replace(/^(J-|REQ-)/i, '').trim();
+  if (src.includes('infoorigin') || src.includes('info origin') || src.includes('staffingorigin')) return true;
+  if (idStr.toUpperCase().startsWith('IO-')) return true;
+  if (/^\d{4}$/.test(cleanId) && !src.includes('coolsoft') && !src.includes('jobsinhand')) return true;
+  return false;
+}
+
 // ─── Jobs Store (persisted to disk) ──────────────────────────────────────────
 let jobsStore = [];
 
@@ -1645,9 +1657,9 @@ async function loadJobsFromDisk() {
       const doc = await JobsDoc.findOne();
       if (doc && Array.isArray(doc.list) && doc.list.length > 0) {
         const map = new Map();
-        // Authentic JobsInHand disk jobs take precedence
+        // Authentic JobsInHand disk jobs take precedence (InfoOrigin strictly excluded)
         diskJobs.forEach(j => {
-          if (j && (j.id || j.title)) {
+          if (j && (j.id || j.title) && !isInfoOriginJobRecord(j)) {
             const cleanT = cleanJobTitleWithPositionNumber(j.title, j);
             const cleanI = resolveReqId(j.id, j);
             const pNum = j.positionNumber || extractPositionNumber(cleanT, j.description);
@@ -1657,9 +1669,9 @@ async function loadJobsFromDisk() {
             }
           }
         });
-        // Merge dynamically added jobs from MongoDB Atlas (discard legacy mock placeholders)
+        // Merge dynamically added jobs from MongoDB Atlas (discard legacy mock placeholders & InfoOrigin)
         doc.list.forEach(j => {
-          if (j && (j.id || j.title)) {
+          if (j && (j.id || j.title) && !isInfoOriginJobRecord(j)) {
             const titleLower = String(j.title || '').toLowerCase();
             const clientLower = String(j.client || '').toLowerCase();
             if (titleLower.includes('sap hr') || clientLower.includes('acme') || titleLower.includes('nexa digital')) return;
@@ -1673,22 +1685,26 @@ async function loadJobsFromDisk() {
           }
         });
         jobsStore = Array.from(map.values());
-        console.log(`📂 Loaded ${jobsStore.length} job(s) from seed jobs.json & MongoDB Atlas.`);
+        console.log(`📂 Loaded ${jobsStore.length} job(s) from seed jobs.json & MongoDB Atlas (InfoOrigin excluded).`);
         saveJobsToDisk();
         return;
       }
     }
     if (diskJobs.length > 0) {
       const map = new Map();
+      let strippedInfoOrigin = 0;
       diskJobs.forEach(j => {
-        if (j && (j.id || j.title)) {
-          const cleanT = cleanJobTitleWithPositionNumber(j.title, j);
-          const cleanI = resolveReqId(j.id, j);
-          const pNum = j.positionNumber || extractPositionNumber(cleanT, j.description);
-          const dedupeKey = cleanI ? `req_${cleanI}` : (pNum ? `pos_${pNum}` : `title_${cleanT}`);
-          if (!map.has(dedupeKey)) {
-            map.set(dedupeKey, { ...j, id: cleanI, reqId: cleanI, title: cleanT, positionNumber: pNum || '' });
-          }
+        if (!j || (!j.id && !j.title)) return;
+        if (isInfoOriginJobRecord(j)) {
+          strippedInfoOrigin++;
+          return;
+        }
+        const cleanT = cleanJobTitleWithPositionNumber(j.title, j);
+        const cleanI = resolveReqId(j.id, j);
+        const pNum = j.positionNumber || extractPositionNumber(cleanT, j.description);
+        const dedupeKey = cleanI ? `req_${cleanI}` : (pNum ? `pos_${pNum}` : `title_${cleanT}`);
+        if (!map.has(dedupeKey)) {
+          map.set(dedupeKey, { ...j, id: cleanI, reqId: cleanI, title: cleanT, positionNumber: pNum || '' });
         }
       });
       jobsStore = Array.from(map.values());
@@ -1699,8 +1715,8 @@ async function loadJobsFromDisk() {
           expiredOnLoad = true;
         }
       });
-      console.log(`📂 Loaded ${jobsStore.length} job(s) from disk.`);
-      if (isMongoConnected || expiredOnLoad) saveJobsToDisk();
+      console.log(`📂 Loaded ${jobsStore.length} job(s) from disk${strippedInfoOrigin > 0 ? ` (purged ${strippedInfoOrigin} InfoOrigin job(s))` : ''}.`);
+      if (isMongoConnected || expiredOnLoad || strippedInfoOrigin > 0) saveJobsToDisk();
     } else {
       jobsStore = [
         {
@@ -1765,6 +1781,7 @@ function invalidateJobsCache() {
 
 async function saveJobsToDisk() {
   invalidateJobsCache();
+  jobsStore = (jobsStore || []).filter(j => j && !isInfoOriginJobRecord(j));
   try {
     atomicWriteFileSync(jobsDbPath, JSON.stringify(jobsStore, null, 2));
     if (isMongoConnected) {
@@ -6098,17 +6115,15 @@ app.get('/api/jobs', (_req, res) => {
 
   const uniqueMap = new Map();
   jobsStore.forEach(job => {
-    if (!job) return;
+    if (!job || isInfoOriginJobRecord(job)) return;
     const cleanT = cleanJobTitleWithPositionNumber(job.title, job);
     const cleanI = resolveReqId(job.id || job.reqId || job.title, job);
     const pNum = job.positionNumber || extractPositionNumber(cleanT, job.description);
     
-    // Normalize source branding
-    const jobSource = job.source === 'InfoOrigin' || job.client === 'InfoOrigin'
-      ? 'InfoOrigin'
-      : (job.source === 'COOLSOFT' || job.source === 'jobsinhand' || job.company === 'COOLSOFT LLC' ? 'COOLSOFT' : (job.source || 'COOLSOFT'));
-    const jobCompany = jobSource === 'InfoOrigin' ? 'InfoOrigin' : (job.company || 'COOLSOFT LLC');
-    const jobClient = jobSource === 'InfoOrigin' ? 'InfoOrigin' : (job.client || 'Verified Client');
+    // Normalize source branding (InfoOrigin strictly excluded)
+    const jobSource = (job.source === 'COOLSOFT' || job.source === 'jobsinhand' || job.company === 'COOLSOFT LLC' ? 'COOLSOFT' : (job.source || 'COOLSOFT'));
+    const jobCompany = job.company || 'COOLSOFT LLC';
+    const jobClient = job.client || 'Verified Client';
 
     const dedupeKey = `req_${jobSource}_${cleanI}`;
     if (!uniqueMap.has(dedupeKey)) {
@@ -6185,7 +6200,6 @@ app.get('/api/jobs', (_req, res) => {
 
   const poolForCounts = openOnly ? sorted.filter(j => !isJobExpired(j)) : sorted;
   const coolsoftCount = poolForCounts.filter(j => j.source === 'COOLSOFT' || j.source === 'jobsinhand' || j.company === 'COOLSOFT LLC').length;
-  const infooriginCount = poolForCounts.filter(j => j.source === 'InfoOrigin' || j.client === 'InfoOrigin').length;
   const indiaCount = poolForCounts.filter(isIndiaJob).length;
   const usaCount = poolForCounts.filter(j => !isIndiaJob(j)).length;
 
@@ -6195,7 +6209,7 @@ app.get('/api/jobs', (_req, res) => {
     counts: {
       total: poolForCounts.length,
       coolsoft: coolsoftCount,
-      infoorigin: infooriginCount,
+      infoorigin: 0,
       usa: usaCount,
       india: indiaCount
     },
@@ -7255,19 +7269,11 @@ app.post('/api/jobs/ingestion/trigger', async (req, res) => {
   console.log('\n⚡ Manual ingestion trigger received. Starting pipeline...');
 
   try {
-    const { runIngestion, runInfoOriginIngestion } = await import('./jobs-ingestion/run-ingestion.js');
+    const { runIngestion } = await import('./jobs-ingestion/run-ingestion.js');
     const result = await runIngestion();
 
-    if (typeof runInfoOriginIngestion === 'function') {
-      try {
-        await runInfoOriginIngestion();
-      } catch (subErr) {
-        console.error('⚠️ [Manual Trigger] InfoOrigin ingestion sub-step error:', subErr.message);
-      }
-    }
-
     // Reload jobs from disk after ingestion
-    loadJobsFromDisk();
+    await loadJobsFromDisk();
     loadReportsFromDisk();
 
     console.log(`✅ Manual ingestion complete. Status: ${result.status}, Added: ${result.jobs_added}`);
@@ -7287,18 +7293,10 @@ app.get('/api/jobs/ingestion/run-now', async (_req, res) => {
 
   ingestionRunning = true;
   try {
-    const { runIngestion, runInfoOriginIngestion } = await import('./jobs-ingestion/run-ingestion.js');
+    const { runIngestion } = await import('./jobs-ingestion/run-ingestion.js');
     await runIngestion();
 
-    if (typeof runInfoOriginIngestion === 'function') {
-      try {
-        await runInfoOriginIngestion();
-      } catch (subErr) {
-        console.error('⚠️ [run-now] InfoOrigin ingestion sub-step error:', subErr.message);
-      }
-    }
-
-    loadJobsFromDisk();
+    await loadJobsFromDisk();
     loadReportsFromDisk();
   } catch (err) {
     console.error('❌ Ingestion error:', err.message);
@@ -7314,23 +7312,15 @@ setInterval(async () => {
     console.log('⏰ [30-Min Cron] Skipping: Ingestion is currently running.');
     return;
   }
-  console.log('⏰ [30-Min Cron] Triggering automatic 30-minute job scraper ingestion (COOLSOFT + InfoOrigin)...');
+  console.log('⏰ [30-Min Cron] Triggering automatic 30-minute job scraper ingestion (Direct Client / COOLSOFT)...');
   ingestionRunning = true;
   try {
-    const { runIngestion, runInfoOriginIngestion } = await import('./jobs-ingestion/run-ingestion.js');
+    const { runIngestion } = await import('./jobs-ingestion/run-ingestion.js');
     const result = await runIngestion();
-
-    if (typeof runInfoOriginIngestion === 'function') {
-      try {
-        await runInfoOriginIngestion();
-      } catch (subErr) {
-        console.error('⚠️ [6-Min Cron] InfoOrigin ingestion error:', subErr.message);
-      }
-    }
 
     await loadJobsFromDisk();
     await loadReportsFromDisk();
-    console.log(`✅ [6-Min Cron] Scraper run complete. Status: ${result.status}, Added: ${result.jobs_added}`);
+    console.log(`✅ [30-Min Cron] Scraper run complete. Status: ${result.status}, Added: ${result.jobs_added}`);
   } catch (err) {
     console.error('❌ [6-Min Cron] Scraper run error:', err.message);
   } finally {
@@ -11449,31 +11439,21 @@ app.post(['/api/jobs/scrape', '/api/jobs/ingestion/trigger'], async (req, res) =
   }
 });
 
-// Dedicated InfoOrigin Scraper Endpoint
-app.post('/api/jobs/scrape-infoorigin', async (req, res) => {
-  try {
-    console.log('⚡ [API] Manual InfoOrigin scrape trigger received...');
-    const { runInfoOriginIngestion } = await import('./jobs-ingestion/run-ingestion.js');
-    const result = await runInfoOriginIngestion();
-    await loadJobsFromDisk();
-    res.json(result);
-  } catch (err) {
-    console.error('InfoOrigin scrape error:', err);
-    res.status(500).json({ success: false, message: 'InfoOrigin scrape failed: ' + err.message });
-  }
+// InfoOrigin Scraper Endpoints — PERMANENTLY DISABLED (410 Gone)
+app.post('/api/jobs/scrape-infoorigin', (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    status: 'disabled',
+    message: 'InfoOrigin sourcing has been permanently removed from SmartHire.'
+  });
 });
 
-app.get('/api/jobs/scrape-infoorigin', async (req, res) => {
-  try {
-    console.log('⚡ [API GET] Manual InfoOrigin scrape trigger received...');
-    const { runInfoOriginIngestion } = await import('./jobs-ingestion/run-ingestion.js');
-    const result = await runInfoOriginIngestion();
-    await loadJobsFromDisk();
-    res.json(result);
-  } catch (err) {
-    console.error('InfoOrigin scrape error:', err);
-    res.status(500).json({ success: false, message: 'InfoOrigin scrape failed: ' + err.message });
-  }
+app.get('/api/jobs/scrape-infoorigin', (_req, res) => {
+  return res.status(410).json({
+    success: false,
+    status: 'disabled',
+    message: 'InfoOrigin sourcing has been permanently removed from SmartHire.'
+  });
 });
 
 app.get('/api/jobs/sources-summary', (_req, res) => {
@@ -11484,15 +11464,15 @@ app.get('/api/jobs/sources-summary', (_req, res) => {
       /(?:pune|delhi|noida|hyderabad|bangalore|bengaluru|mumbai|gondia)\b/i.test(j.location || '')
     )
   );
-  const coolsoftCount = jobsStore.filter(j => j && (j.source === 'COOLSOFT' || j.source === 'jobsinhand' || j.company === 'COOLSOFT LLC')).length;
-  const infooriginCount = jobsStore.filter(j => j && (j.source === 'InfoOrigin' || j.client === 'InfoOrigin')).length;
-  const indiaCount = jobsStore.filter(isIndia).length;
-  const usaCount = jobsStore.filter(j => !isIndia(j)).length;
+  const cleanJobs = jobsStore.filter(j => j && !isInfoOriginJobRecord(j));
+  const coolsoftCount = cleanJobs.filter(j => j.source === 'COOLSOFT' || j.source === 'jobsinhand' || j.company === 'COOLSOFT LLC').length;
+  const indiaCount = cleanJobs.filter(isIndia).length;
+  const usaCount = cleanJobs.filter(j => !isIndia(j)).length;
   res.json({
     success: true,
-    total: jobsStore.length,
+    total: cleanJobs.length,
     coolsoft: coolsoftCount,
-    infoorigin: infooriginCount,
+    infoorigin: 0,
     usa: usaCount,
     india: indiaCount
   });
